@@ -344,7 +344,7 @@ export function StudentImportModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="student-import-title"
@@ -399,7 +399,7 @@ export function StudentImportModal({
               }}
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
-              className={`flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-8 text-center transition-colors ${
+              className={`flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-8 text-center ${
                 dragging
                   ? 'border-blue-600 bg-blue-50/70'
                   : 'border-slate-300 bg-slate-50/60 hover:border-slate-400'
@@ -609,7 +609,7 @@ export function StudentImportModal({
                 <button
                   type="button"
                   onClick={() => handleLinearOrderChange('last_first')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded px-2.5 py-1 text-xs font-medium ${
                     linearOrder === 'last_first'
                       ? 'bg-blue-700 text-white'
                       : 'text-slate-600 hover:bg-slate-100'
@@ -620,7 +620,7 @@ export function StudentImportModal({
                 <button
                   type="button"
                   onClick={() => handleLinearOrderChange('first_last')}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded px-2.5 py-1 text-xs font-medium ${
                     linearOrder === 'first_last'
                       ? 'bg-blue-700 text-white'
                       : 'text-slate-600 hover:bg-slate-100'

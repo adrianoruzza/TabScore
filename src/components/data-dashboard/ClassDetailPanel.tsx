@@ -164,7 +164,7 @@ export function ClassDetailPanel({ detail, onClose }: ClassDetailPanelProps) {
                       width: `${widthPct}%`,
                       backgroundColor: meta.barColor,
                     }}
-                    className="h-full rounded-sm transition-all duration-200"
+                    className="h-full rounded-sm"
                   />
                 </div>
               </div>

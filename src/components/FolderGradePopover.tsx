@@ -59,9 +59,11 @@ export function FolderGradePopover({
       if (e.key === 'Escape') onClose();
     };
     const onPointerDownOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
       if (
         popoverRef.current &&
-        !popoverRef.current.contains(e.target as Node)
+        !popoverRef.current.contains(target) &&
+        !target?.closest('[data-grid-popover-trigger="true"]')
       ) {
         onClose();
       }

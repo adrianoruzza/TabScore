@@ -337,7 +337,7 @@ export function ClassManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="class-manager-title"
@@ -489,7 +489,7 @@ export function ClassManagerModal({
                           ? { backgroundColor: colorTheme.softBg }
                           : undefined
                       }
-                      className={`relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-opacity ${
+                      className={`relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
                         isActive ? '' : 'bg-white'
                       } ${isDraggingThis ? 'opacity-45' : ''}`}
                     >
@@ -687,7 +687,7 @@ export function ClassManagerModal({
                           setPlateImportConfirmReplace(false);
                           setPlateImportError('');
                         }}
-                        className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
                           plateImportMode === 'append'
                             ? 'border-blue-700 bg-blue-700 text-white'
                             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -702,7 +702,7 @@ export function ClassManagerModal({
                           setPlateImportConfirmReplace(false);
                           setPlateImportError('');
                         }}
-                        className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
                           plateImportMode === 'replace'
                             ? 'border-amber-600 bg-amber-600 text-white'
                             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -1063,7 +1063,7 @@ export function ClassManagerModal({
                         borderColor: selected ? opt.accent : opt.border,
                         color: opt.text,
                       }}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                         selected
                           ? 'ring-2 ring-offset-1 ring-slate-800/35 font-semibold'
                           : 'hover:brightness-97'

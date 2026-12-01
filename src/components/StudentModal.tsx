@@ -157,7 +157,7 @@ export function StudentModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="student-modal-title"
@@ -225,7 +225,7 @@ export function StudentModal({
                 return (
                   <label
                     key={opt.id}
-                    className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs transition-colors ${
+                    className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs ${
                       checked
                         ? 'border-amber-400 bg-amber-50 text-slate-900'
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -308,7 +308,7 @@ export function StudentModal({
                       type="button"
                       disabled={!targetClassId}
                       onClick={handleMoveClick}
-                      className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3.5 text-xs font-semibold text-blue-900 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 whitespace-nowrap"
+                      className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3.5 text-xs font-semibold text-blue-900 hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 whitespace-nowrap"
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" />
                       Sposta studente

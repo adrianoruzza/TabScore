@@ -66,9 +66,11 @@ export function FolderDatePopover({
       if (e.key === 'Escape') onClose();
     };
     const onPointerDownOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
       if (
         popoverRef.current &&
-        !popoverRef.current.contains(e.target as Node)
+        !popoverRef.current.contains(target) &&
+        !target?.closest('[data-grid-popover-trigger="true"]')
       ) {
         onClose();
       }
@@ -207,7 +209,7 @@ export function FolderDatePopover({
                     key={opt.value}
                     type="button"
                     onClick={() => onUpdate({ status: opt.value })}
-                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium ${
                       active
                         ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900 ring-1 ring-blue-600/30'
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'

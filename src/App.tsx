@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveModal } from './components/ArchiveModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
+import { BackupFolderModal } from './components/BackupFolderModal';
 import { ClassManagerModal } from './components/ClassManagerModal';
 import { ClassSettingsModal } from './components/ClassSettingsModal';
 import { ClassStatsModal } from './components/ClassStatsModal';
@@ -41,7 +42,15 @@ import type {
 } from './types/gradebook';
 import { OFFICIAL_TABSCORE_ICON } from './utils/appAssets';
 import { getClassColorOption } from './utils/classColors';
-import { saveQuickFloppyBackup } from './utils/localBackup';
+import {
+  downloadExistingBackupFileFromFolder,
+  inspectLocalBackupFolder,
+  openBackupFolderInSystemDialog,
+  saveFullBackupLocally,
+  saveQuickFloppyBackup,
+  selectDedicatedBackupFolder,
+  type BackupFolderInspectionResult,
+} from './utils/localBackup';
 import {
   flushUiSessionNow,
   loadUiSession,
@@ -202,6 +211,158 @@ export default function App() {
       activeClass?.name,
     ]
   );
+
+  // Independent "Apri cartella backup" modal & read-only folder inspection
+  const [backupFolderOpen, setBackupFolderOpen] = useState(false);
+  const [backupFolderLoading, setBackupFolderLoading] = useState(false);
+  const [backupFolderBusyAction, setBackupFolderBusyAction] = useState<
+    string | null
+  >(null);
+  const [backupFolderInspection, setBackupFolderInspection] =
+    useState<BackupFolderInspectionResult | null>(null);
+  const [backupFolderFeedback, setBackupFolderFeedback] = useState<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const runInspectBackupFolder = useCallback(
+    async (requestPermission: boolean) => {
+      setBackupFolderLoading(true);
+      try {
+        const result = await inspectLocalBackupFolder({ requestPermission });
+        setBackupFolderInspection(result);
+      } finally {
+        setBackupFolderLoading(false);
+      }
+    },
+    []
+  );
+
+  const handleOpenBackupFolder = useCallback(async () => {
+    setBackupFolderFeedback(null);
+    setBackupFolderOpen(true);
+    await runInspectBackupFolder(true);
+  }, [runInspectBackupFolder]);
+
+  const handleRefreshBackupFolder = useCallback(async () => {
+    setBackupFolderFeedback(null);
+    await runInspectBackupFolder(false);
+  }, [runInspectBackupFolder]);
+
+  const handleAuthorizeBackupFolderRead = useCallback(async () => {
+    setBackupFolderFeedback(null);
+    await runInspectBackupFolder(true);
+  }, [runInspectBackupFolder]);
+
+  const handleSelectBackupFolderFromModal = useCallback(async () => {
+    if (backupFolderBusyAction) return;
+    setBackupFolderBusyAction('select');
+    setBackupFolderFeedback(null);
+    try {
+      const pick = await selectDedicatedBackupFolder();
+      if (pick.ok) {
+        setBackupFolderFeedback({
+          kind: 'success',
+          text: `Cartella backup impostata su "${pick.folderName}". Nessun backup è stato avviato automaticamente.`,
+        });
+        await runInspectBackupFolder(false);
+      } else if (!pick.cancelled && pick.error) {
+        setBackupFolderFeedback({
+          kind: 'error',
+          text: pick.error,
+        });
+      }
+    } finally {
+      setBackupFolderBusyAction(null);
+    }
+  }, [backupFolderBusyAction, runInspectBackupFolder]);
+
+  const handleOpenSystemBackupDialog = useCallback(
+    async (target: 'latest' | 'dedicated' | 'downloads') => {
+      if (backupFolderBusyAction) return;
+      setBackupFolderBusyAction('open_dialog');
+      setBackupFolderFeedback(null);
+      try {
+        const res = await openBackupFolderInSystemDialog(target);
+        if (res.ok && res.selectedFileName) {
+          setBackupFolderFeedback({
+            kind: 'info',
+            text: `File selezionato nel selettore di sistema: ${res.selectedFileName} (solo visualizzazione, nessuna modifica effettuata).`,
+          });
+        } else if (!res.ok && !res.cancelled && res.error) {
+          setBackupFolderFeedback({
+            kind: 'error',
+            text: res.error,
+          });
+        }
+      } finally {
+        setBackupFolderBusyAction(null);
+      }
+    },
+    [backupFolderBusyAction]
+  );
+
+  const handleDownloadExistingBackupFile = useCallback(
+    async (fileName: string) => {
+      if (backupFolderBusyAction) return;
+      setBackupFolderBusyAction('download_copy');
+      setBackupFolderFeedback(null);
+      try {
+        const res = await downloadExistingBackupFileFromFolder(fileName);
+        if (res.ok) {
+          setBackupFolderFeedback({
+            kind: 'success',
+            text: `Copia di "${fileName}" scaricata sul dispositivo senza modificare il file originale.`,
+          });
+        } else {
+          setBackupFolderFeedback({
+            kind: 'error',
+            text: res.error,
+          });
+        }
+      } finally {
+        setBackupFolderBusyAction(null);
+      }
+    },
+    [backupFolderBusyAction]
+  );
+
+  const handleManualDownloadBackupFromFolderModal = useCallback(async () => {
+    if (backupFolderBusyAction) return;
+    setBackupFolderBusyAction('manual_backup');
+    setBackupFolderFeedback(null);
+    try {
+      const res = await saveFullBackupLocally(state, { preferDownload: true });
+      if (res.ok) {
+        setBackupFolderFeedback({
+          kind: 'success',
+          text: `Backup "${res.fileName}" scaricato nella cartella Download del browser.`,
+        });
+        store.recordAuditAction(
+          activeClass?.id ?? null,
+          activeClass?.name ?? 'Archivio completo',
+          'archivio',
+          'Esportazione backup completo (.json)',
+          `Scaricato backup locale "${res.fileName}".`
+        );
+        await runInspectBackupFolder(false);
+      } else if (!res.cancelled && res.error) {
+        setBackupFolderFeedback({
+          kind: 'error',
+          text: res.error,
+        });
+      }
+    } finally {
+      setBackupFolderBusyAction(null);
+    }
+  }, [
+    backupFolderBusyAction,
+    state,
+    store.recordAuditAction,
+    activeClass?.id,
+    activeClass?.name,
+    runInspectBackupFolder,
+  ]);
 
   // Modals & Drawers
   const [classManagerOpen, setClassManagerOpen] = useState(false);
@@ -454,6 +615,7 @@ export default function App() {
       settingsOpen ||
       classManagerOpen ||
       archiveOpen ||
+      backupFolderOpen ||
       confirmTarget
   );
 
@@ -905,7 +1067,7 @@ export default function App() {
                 )
               }
               aria-current={activeSection === 'data' ? 'page' : undefined}
-              className={`underline-offset-4 whitespace-nowrap shrink-0 transition-colors ${
+              className={`underline-offset-4 whitespace-nowrap shrink-0 ${
                 activeSection === 'data'
                   ? 'font-semibold text-blue-700 underline'
                   : 'hover:text-slate-900 hover:underline'
@@ -917,11 +1079,11 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Undo / Redo / Floppy Backup */}
+          {/* Undo / Redo / Floppy Backup & Save State / Open Backup Folder */}
           <div
             className="inline-flex items-center rounded-md border border-slate-300 bg-white p-0.5"
             role="group"
-            aria-label="Annulla, ripristina e salva backup"
+            aria-label="Annulla, ripristina, salva backup e apri cartella backup"
           >
             <button
               type="button"
@@ -937,7 +1099,7 @@ export default function App() {
                   ? `Annulla: ${store.undoLabel}`
                   : 'Annulla'
               }
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -959,7 +1121,7 @@ export default function App() {
                   ? `Ripristina: ${store.redoLabel}`
                   : 'Ripristina'
               }
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -970,14 +1132,52 @@ export default function App() {
             <button
               type="button"
               disabled={isQuickBackingUp}
-              onClick={() => void handleQuickFloppyBackup(false)}
-              title="Salva backup"
+              data-save-status={store.saveStatus}
+              onClick={() => {
+                if (store.hasUnsavedChanges || store.saveStatus === 'error') {
+                  void store.retryLocalSave();
+                }
+                void handleQuickFloppyBackup(false);
+              }}
+              title={
+                store.saveStatus === 'error'
+                  ? 'Salva backup — Errore salvataggio locale: clicca per riprovare'
+                  : store.hasUnsavedChanges ||
+                    store.saveStatus === 'dirty' ||
+                    store.saveStatus === 'saving' ||
+                    isQuickBackingUp
+                  ? 'Salva backup — Salvataggio modifiche in corso'
+                  : 'Salva backup — Tutti i dati salvati'
+              }
               aria-label="Salva backup"
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 disabled:cursor-wait disabled:text-slate-400"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded disabled:cursor-wait ${
+                store.saveStatus === 'error'
+                  ? 'bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700'
+                  : store.hasUnsavedChanges ||
+                    store.saveStatus === 'dirty' ||
+                    store.saveStatus === 'saving' ||
+                    isQuickBackingUp
+                  ? 'bg-blue-50 text-blue-600 hover:bg-blue-100 hover:text-blue-700'
+                  : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'
+              }`}
             >
-              <Save
+              <Save className="h-3.5 w-3.5" />
+            </button>
+            <span
+              aria-hidden="true"
+              className="h-4 w-px bg-slate-200"
+            />
+            <button
+              type="button"
+              disabled={backupFolderLoading}
+              onClick={() => void handleOpenBackupFolder()}
+              title="Apri cartella backup"
+              aria-label="Apri cartella backup"
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:cursor-wait disabled:text-slate-400"
+            >
+              <FolderOpen
                 className={`h-3.5 w-3.5 ${
-                  isQuickBackingUp ? 'animate-pulse text-blue-600' : ''
+                  backupFolderLoading ? 'text-blue-600' : ''
                 }`}
               />
             </button>
@@ -1146,14 +1346,25 @@ export default function App() {
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-700" />
             <span className="truncate">{store.storageError}</span>
           </div>
-          <button
-            type="button"
-            onClick={store.clearStorageError}
-            aria-label="Chiudi avviso archivio locale"
-            className="rounded p-1 text-rose-700 hover:bg-rose-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {(store.saveStatus === 'error' || store.hasUnsavedChanges) && (
+              <button
+                type="button"
+                onClick={() => void store.retryLocalSave()}
+                className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
+              >
+                Riprova salvataggio
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={store.clearStorageError}
+              aria-label="Chiudi avviso archivio locale"
+              className="rounded p-1 text-rose-700 hover:bg-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1274,6 +1485,7 @@ export default function App() {
                       studentStatsId ||
                       folderStatsId ||
                       archiveOpen ||
+                      backupFolderOpen ||
                       auditOpen
                   )
                 }
@@ -1476,6 +1688,31 @@ export default function App() {
           )
         }
         onClose={() => setArchiveOpen(false)}
+      />
+
+      <BackupFolderModal
+        open={backupFolderOpen}
+        loading={backupFolderLoading}
+        busyAction={backupFolderBusyAction}
+        inspection={backupFolderInspection}
+        actionFeedback={backupFolderFeedback}
+        onClose={() => setBackupFolderOpen(false)}
+        onRefresh={() => void handleRefreshBackupFolder()}
+        onAuthorizeRead={() => void handleAuthorizeBackupFolderRead()}
+        onSelectFolder={() => void handleSelectBackupFolderFromModal()}
+        onOpenSystemDialog={(target) =>
+          void handleOpenSystemBackupDialog(target)
+        }
+        onDownloadExistingFile={(fileName) =>
+          void handleDownloadExistingBackupFile(fileName)
+        }
+        onManualDownloadBackup={() =>
+          void handleManualDownloadBackupFromFolderModal()
+        }
+        onOpenArchiveModal={() => {
+          setBackupFolderOpen(false);
+          setArchiveOpen(true);
+        }}
       />
 
       <AuditLogDrawer

@@ -17,7 +17,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
         type="button"
         onClick={() => void install()}
         title="Installa TabScore come applicazione desktop o mobile"
-        className={`inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 font-semibold text-blue-800 transition-colors hover:border-blue-300 hover:bg-blue-100 whitespace-nowrap shrink-0 ${
+        className={`inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 font-semibold text-blue-800 hover:border-blue-300 hover:bg-blue-100 whitespace-nowrap shrink-0 ${
           compact ? 'h-8 px-2.5 text-xs' : 'h-8 px-3 text-xs'
         }`}
       >

@@ -88,9 +88,11 @@ export function CellPopover({
       }
     };
     const handlePointerDownOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
       if (
         popoverRef.current &&
-        !popoverRef.current.contains(e.target as Node)
+        !popoverRef.current.contains(target) &&
+        !target?.closest('[data-grid-popover-trigger="true"]')
       ) {
         onClose('outside');
       }
@@ -192,7 +194,7 @@ export function CellPopover({
                       ? 'Consegnata dopo controllo (SI* · penalità ex-NO attiva)'
                       : meta.label
                   }
-                  className={`relative flex h-10 items-center justify-center rounded border font-mono text-xs font-semibold transition-colors ${
+                  className={`relative flex h-10 items-center justify-center rounded border font-mono text-xs font-semibold ${
                     isExNo
                       ? 'border-lime-500 bg-lime-200/85 text-lime-950 hover:bg-lime-300/75 ring-2 ring-slate-900/25'
                       : active
@@ -252,7 +254,7 @@ export function CellPopover({
                         ? 'SI* (penalità ex-NO attiva) — aggiorna senza chiudere'
                         : `${meta.label} (aggiorna senza chiudere)`
                     }
-                    className={`relative h-6 rounded border font-mono text-[10px] font-semibold transition-colors ${
+                    className={`relative h-6 rounded border font-mono text-[10px] font-semibold ${
                       isExNo
                         ? 'border-lime-500 bg-lime-200/85 text-lime-950 hover:bg-lime-300/75 ring-1 ring-slate-900/25'
                         : active

@@ -372,7 +372,7 @@ export function PlateImageViewerModal({
   const modalNode = (
     <div
       data-independent-zoom="true"
-      className="fixed inset-0 z-[70] flex flex-col bg-slate-950/92 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[70] flex flex-col bg-slate-950/92"
       role="dialog"
       aria-modal="true"
       aria-label={`Visualizzazione Tavola ${plate.number}: ${plate.title}`}
@@ -477,7 +477,7 @@ export function PlateImageViewerModal({
             aria-label={
               isPdf ? 'Chiudi visualizzazione PDF' : 'Chiudi visualizzazione immagine'
             }
-            className="inline-flex h-10 items-center gap-1.5 rounded-md bg-white px-3.5 text-xs font-bold text-slate-900 shadow-sm transition-colors hover:bg-slate-100 sm:text-sm"
+            className="inline-flex h-10 items-center gap-1.5 rounded-md bg-white px-3.5 text-xs font-bold text-slate-900 shadow-sm hover:bg-slate-100 sm:text-sm"
           >
             <X className="h-4 w-4 text-slate-800" />
             <span>Chiudi</span>

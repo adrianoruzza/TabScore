@@ -77,7 +77,7 @@ export function AuditLogDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/35"
       role="dialog"
       aria-modal="true"
       aria-label="Cronologia operazioni"

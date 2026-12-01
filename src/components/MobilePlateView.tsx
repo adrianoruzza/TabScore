@@ -506,7 +506,7 @@ export function MobilePlateView({
             return (
               <div
                 key={stu.id}
-                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${
                   isHighlighted
                     ? 'bg-blue-50 ring-2 ring-inset ring-blue-600'
                     : isDimmed

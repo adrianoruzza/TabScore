@@ -42,6 +42,14 @@ import {
   sortStudentsAlphabeticallyIt,
 } from '../utils/studentImport';
 import {
+  createInitialSaveSnapshot,
+  markSaveDirty,
+  markSaveFailed,
+  markSaveStarted,
+  markSaveSucceeded,
+  type LocalSaveSnapshot,
+} from '../utils/saveStateTracker';
+import {
   createEmptyShellState,
   createId,
   DEFAULT_CLASS_SETTINGS,
@@ -1056,36 +1064,151 @@ export function useGradebookStore() {
   );
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [saveSnapshot, setSaveSnapshot] = useState<LocalSaveSnapshot>(() =>
+    createInitialSaveSnapshot()
+  );
 
   const state = storeRecord.state;
   const stateRef = useRef(state);
   stateRef.current = state;
   const canPersistRef = useRef(false);
-  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveSnapRef = useRef<LocalSaveSnapshot>(saveSnapshot);
+  saveSnapRef.current = saveSnapshot;
+  const persistTimerRef = useRef<number | null>(null);
+  const inFlightPersistRef = useRef<Promise<boolean> | null>(null);
 
-  const enqueuePersist = useCallback((nextState: GradebookStoreState) => {
-    if (!canPersistRef.current) return;
-    persistQueueRef.current = persistQueueRef.current
-      .then(async () => {
-        const res = await persistArchiveLocally(nextState);
-        if (res.ok) {
-          setStorageEngine(res.engine);
-          setLastSavedAt(res.savedAt);
-          setStorageError(null);
-        } else if (res.error) {
-          setStorageError(res.error);
+  const updateSaveSnap = useCallback(
+    (updater: (prev: LocalSaveSnapshot) => LocalSaveSnapshot) => {
+      const next = updater(saveSnapRef.current);
+      saveSnapRef.current = next;
+      setSaveSnapshot(next);
+      return next;
+    },
+    []
+  );
+
+  const runPersistCycle = useCallback((): Promise<boolean> => {
+    if (!canPersistRef.current) return Promise.resolve(true);
+    if (inFlightPersistRef.current) {
+      return inFlightPersistRef.current;
+    }
+
+    const cycle = (async (): Promise<boolean> => {
+      let lastOk = true;
+      while (canPersistRef.current) {
+        const snap = saveSnapRef.current;
+        if (snap.dirtyRevision <= snap.persistedRevision && snap.status !== 'error') {
+          break;
         }
-      })
-      .catch(() => {
-        setStorageError(
-          'Errore durante il salvataggio locale dei dati sul dispositivo.'
-        );
-      });
-  }, []);
+        const targetRevision = snap.dirtyRevision;
+        const payload = stateRef.current;
+        updateSaveSnap((prev) => markSaveStarted(prev));
+
+        try {
+          const res = await persistArchiveLocally(payload, {
+            trustedNormalized: true,
+          });
+          if (!canPersistRef.current) {
+            return false;
+          }
+          if (res.ok) {
+            setStorageEngine(res.engine);
+            setLastSavedAt(res.savedAt);
+            setStorageError(null);
+            const after = updateSaveSnap((prev) =>
+              markSaveSucceeded(prev, targetRevision)
+            );
+            lastOk = true;
+            // If another edit arrived while saving, loop immediately so floppy stays colored until latest write succeeds
+            if (after.dirtyRevision > after.persistedRevision) {
+              continue;
+            }
+            break;
+          } else {
+            const errMsg =
+              res.error ||
+              'Errore durante il salvataggio locale dei dati sul dispositivo.';
+            setStorageError(errMsg);
+            updateSaveSnap((prev) => markSaveFailed(prev, errMsg));
+            lastOk = false;
+            break;
+          }
+        } catch {
+          const errMsg =
+            'Errore durante il salvataggio locale dei dati sul dispositivo.';
+          setStorageError(errMsg);
+          updateSaveSnap((prev) => markSaveFailed(prev, errMsg));
+          lastOk = false;
+          break;
+        }
+      }
+      return lastOk;
+    })().finally(() => {
+      inFlightPersistRef.current = null;
+      // Edge case: an edit arrived right as the promise settled
+      if (
+        canPersistRef.current &&
+        saveSnapRef.current.dirtyRevision > saveSnapRef.current.persistedRevision &&
+        saveSnapRef.current.status !== 'error'
+      ) {
+        if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+          window.clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+        void runPersistCycle();
+      }
+    });
+
+    inFlightPersistRef.current = cycle;
+    return cycle;
+  }, [updateSaveSnap]);
+
+  const enqueuePersist = useCallback(
+    (_nextState: GradebookStoreState, options?: { immediate?: boolean }) => {
+      if (!canPersistRef.current) return;
+      updateSaveSnap((prev) => markSaveDirty(prev));
+
+      if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+
+      // If a write is already running, it will automatically pick up the new dirtyRevision upon completion.
+      if (inFlightPersistRef.current) return;
+
+      const delayMs = options?.immediate ? 0 : 180;
+      if (delayMs === 0 || typeof window === 'undefined') {
+        void runPersistCycle();
+      } else {
+        persistTimerRef.current = window.setTimeout(() => {
+          persistTimerRef.current = null;
+          void runPersistCycle();
+        }, delayMs);
+      }
+    },
+    [runPersistCycle, updateSaveSnap]
+  );
+
+  const retryLocalSave = useCallback(async (): Promise<boolean> => {
+    if (!canPersistRef.current) return false;
+    if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const snap = saveSnapRef.current;
+    if (snap.dirtyRevision <= snap.persistedRevision && snap.status === 'saved') {
+      return true;
+    }
+    return runPersistCycle();
+  }, [runPersistCycle]);
 
   useEffect(() => {
     let active = true;
     canPersistRef.current = false;
+    if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
     setStorageReady(false);
     setHydrationError(null);
 
@@ -1117,6 +1240,9 @@ export function useGradebookStore() {
           state: hydratedState,
           history: EMPTY_STORE_HISTORY,
         });
+        const cleanSnap = createInitialSaveSnapshot();
+        saveSnapRef.current = cleanSnap;
+        setSaveSnapshot(cleanSnap);
         canPersistRef.current = true;
         setHydrationError(null);
         setStorageReady(true);
@@ -1134,14 +1260,26 @@ export function useGradebookStore() {
 
     return () => {
       active = false;
+      if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
     };
   }, [hydrationAttempt]);
 
-  // Emergency save on tab close / reload / app backgrounding
+  // Emergency save on tab close / reload / app backgrounding — only flushes if unsaved edits exist
   useEffect(() => {
     const flushNow = () => {
       if (!canPersistRef.current) return;
-      flushArchiveEmergencySync(stateRef.current);
+      const snap = saveSnapRef.current;
+      if (snap.dirtyRevision <= snap.persistedRevision && snap.status === 'saved') {
+        return;
+      }
+      if (persistTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      flushArchiveEmergencySync(stateRef.current, { trustedNormalized: true });
     };
 
     const handleVisibilityChange = () => {
@@ -1248,26 +1386,26 @@ export function useGradebookStore() {
   );
 
   // --- CLASS OPERATIONS ---
-  const setActiveClass = useCallback(
-    (classId: string) => {
-      updateUiSession(
-        (prev) =>
-          prev.activeClassId === classId ? prev : { ...prev, activeClassId: classId },
-        { immediate: true }
-      );
-      commit(
-        (prev) => {
-          if (prev.activeClassId === classId) return prev;
-          return {
-            ...prev,
-            activeClassId: classId,
-          };
-        },
-        { recordHistory: false }
-      );
-    },
-    [commit]
-  );
+  // Switching active class is UI navigation (saved in UI session state), never a dirty school-data write.
+  const setActiveClass = useCallback((classId: string) => {
+    updateUiSession(
+      (prev) =>
+        prev.activeClassId === classId ? prev : { ...prev, activeClassId: classId },
+      { immediate: true }
+    );
+    setStoreRecord((prev) => {
+      if (prev.state.activeClassId === classId) return prev;
+      const nextState: GradebookStoreState = {
+        ...prev.state,
+        activeClassId: classId,
+      };
+      stateRef.current = nextState;
+      return {
+        ...prev,
+        state: nextState,
+      };
+    });
+  }, []);
 
   const createClass = useCallback(
     (input: CreateClassInput) => {
@@ -2869,6 +3007,10 @@ export function useGradebookStore() {
     lastSavedAt,
     storageError,
     clearStorageError,
+    saveStatus: saveSnapshot.status,
+    hasUnsavedChanges: saveSnapshot.hasUnsavedChanges,
+    isSavingLocal: saveSnapshot.isSaving,
+    retryLocalSave,
     activeClass,
     undo,
     redo,

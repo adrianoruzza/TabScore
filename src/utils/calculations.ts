@@ -10,6 +10,7 @@ import type {
   PlateEvaluation,
   PlateStatus,
   RoundingMode,
+  Student,
 } from '../types/gradebook';
 
 /**
@@ -177,15 +178,42 @@ export function calculateFolderEvaluation(
   studentId: string,
   folder: FolderDelivery
 ): FolderCalculationBreakdown {
-  const record =
-    classData.folderRecords[studentId]?.[folder.id] ?? EMPTY_FOLDER_RECORD;
+  const student = classData.students.find((s) => s.id === studentId);
+  return calculateStudentFolderEvaluation(
+    student,
+    classData.plates,
+    classData.settings,
+    classData.evaluations[studentId],
+    classData.folderRecords[studentId]?.[folder.id],
+    folder
+  );
+}
+
+export function calculateStudentFolderEvaluation(
+  student: Student | undefined,
+  plates: Plate[],
+  settings: ClassSettings,
+  studentEvals: Record<string, PlateEvaluation> | undefined,
+  recordInput: FolderStudentRecord | undefined,
+  folder: FolderDelivery,
+  plateMapOverride?: Map<string, Plate>
+): FolderCalculationBreakdown {
+  const record = recordInput ?? EMPTY_FOLDER_RECORD;
 
   // If evaluation is confirmed and locked, return the frozen snapshot untouched
   if (record.confirmedSnapshot) {
     return record.confirmedSnapshot;
   }
 
-  return computeLiveFolderEvaluation(classData, studentId, folder, classData.settings);
+  return computeLiveStudentFolderEvaluation(
+    student,
+    plates,
+    settings,
+    studentEvals ?? {},
+    record,
+    folder,
+    plateMapOverride
+  );
 }
 
 export function computeLiveFolderEvaluation(
@@ -197,10 +225,30 @@ export function computeLiveFolderEvaluation(
   const record =
     classData.folderRecords[studentId]?.[folder.id] ?? EMPTY_FOLDER_RECORD;
   const studentEvals = classData.evaluations[studentId] ?? {};
+  const student = classData.students.find((s) => s.id === studentId);
+  return computeLiveStudentFolderEvaluation(
+    student,
+    classData.plates,
+    settings,
+    studentEvals,
+    record,
+    folder
+  );
+}
 
+function computeLiveStudentFolderEvaluation(
+  student: Student | undefined,
+  plates: Plate[],
+  settings: ClassSettings,
+  studentEvals: Record<string, PlateEvaluation>,
+  record: FolderStudentRecord,
+  folder: FolderDelivery,
+  plateMapOverride?: Map<string, Plate>
+): FolderCalculationBreakdown {
   // Deduplicate plate IDs to guarantee zero penalty duplication
   const uniquePlateIds = Array.from(new Set(folder.plateIds));
-  const plateMap = new Map(classData.plates.map((p) => [p.id, p]));
+  const plateMap =
+    plateMapOverride ?? new Map(plates.map((p) => [p.id, p]));
 
   const includedPlates = uniquePlateIds
     .map((id) => plateMap.get(id))
@@ -246,7 +294,6 @@ export function computeLiveFolderEvaluation(
     };
   });
 
-  const student = classData.students.find((s) => s.id === studentId);
   const isPenaltyExempt = Boolean(
     student?.exemptFromPenalties &&
       student.supportNeeds &&

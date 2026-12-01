@@ -60,7 +60,7 @@ export function ZoomControls({
         title="Zoom interfaccia (Ctrl + rotellina o pizzico a 2 dita)"
         aria-label={`Zoom interfaccia: ${zoomPercent}%`}
         aria-expanded={open}
-        className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 font-mono text-xs font-semibold tabular-nums transition-colors whitespace-nowrap ${
+        className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 font-mono text-xs font-semibold tabular-nums whitespace-nowrap ${
           !isDefaultZoom
             ? 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100'
             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
@@ -127,7 +127,7 @@ export function ZoomControls({
                   key={preset}
                   type="button"
                   onClick={() => onSetZoom(preset)}
-                  className={`h-7 rounded border font-mono text-[11px] font-semibold tabular-nums transition-colors ${
+                  className={`h-7 rounded border font-mono text-[11px] font-semibold tabular-nums ${
                     active
                       ? 'border-blue-600 bg-blue-50 text-blue-900'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -177,7 +177,7 @@ export function ZoomToastBadge({
       ref={containerRef}
       aria-live="polite"
       aria-hidden={!visible}
-      className={`pointer-events-none fixed right-4 bottom-4 z-40 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-white shadow-lg transition-opacity duration-150 ${
+      className={`pointer-events-none fixed right-4 bottom-4 z-40 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-white shadow-lg ${
         visible ? 'opacity-100' : 'opacity-0'
       }`}
     >

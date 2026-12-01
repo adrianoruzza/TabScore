@@ -157,7 +157,7 @@ export function FolderDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/35"
       role="dialog"
       aria-modal="true"
       aria-label={`Dettaglio ${folder.title} per ${student.lastName} ${student.firstName}`}

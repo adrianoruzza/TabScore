@@ -286,7 +286,7 @@ export function ArchiveModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="archive-modal-title"
@@ -408,7 +408,7 @@ export function ArchiveModal({
                   type="button"
                   disabled={backupBusy}
                   onClick={() => void handleSaveFullBackup(false)}
-                  className={`flex flex-1 items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-colors disabled:opacity-60 ${
+                  className={`flex flex-1 items-center justify-between rounded-md border px-3.5 py-2.5 text-left disabled:opacity-60 ${
                     supportsDirPicker && dedicatedFolderName
                       ? 'border-slate-300 bg-white text-slate-900 hover:border-blue-300 hover:bg-blue-50/40'
                       : 'border-blue-700 bg-blue-700 text-white hover:bg-blue-800'

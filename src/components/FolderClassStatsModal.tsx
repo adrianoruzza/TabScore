@@ -147,7 +147,7 @@ export function FolderClassStatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px] sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="folder-class-stats-title"
@@ -159,7 +159,7 @@ export function FolderClassStatsModal({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Torna al registro</span>
@@ -856,7 +856,7 @@ export function FolderClassStatsModal({
                         <tr
                           key={row.plate.id}
                           onClick={() => setSelectedPlateId(row.plate.id)}
-                          className={`cursor-pointer transition-colors ${
+                          className={`cursor-pointer ${
                             selectedPlateStat?.plate.id === row.plate.id
                               ? 'bg-blue-50/45'
                               : 'hover:bg-slate-50'

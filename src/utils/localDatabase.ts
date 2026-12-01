@@ -13,8 +13,10 @@ const HANDLES_STORE = 'handles';
 const PRIMARY_RECORD_ID = 'primary';
 const PREVIOUS_SNAPSHOT_ID = 'previous_snapshot';
 const BACKUP_DIR_HANDLE_ID = 'backup_directory';
+const LAST_BACKUP_FILE_HANDLE_ID = 'last_backup_file';
 
 export const STORAGE_META_KEY = 'tabscore_storage_meta_v1';
+export const LAST_BACKUP_META_KEY = 'tabscore_last_backup_meta_v1';
 const LOCALSTORAGE_MIRROR_MAX_BYTES = 2_500_000;
 
 export type PersistenceEngine = 'indexeddb' | 'localstorage';
@@ -24,6 +26,14 @@ export interface LocalStorageMeta {
   updatedAt: string;
   revision: number;
   byteLength: number;
+}
+
+export interface LastBackupMeta {
+  fileName: string;
+  folderName: string | null;
+  method: 'directory' | 'file_picker' | 'download';
+  savedAt: string;
+  sizeBytes: number;
 }
 
 interface ArchiveDbRecord {
@@ -37,6 +47,13 @@ export interface BackupDirectoryRecord {
   id: string;
   handle: FileSystemDirectoryHandle;
   folderName: string;
+  savedAt: string;
+}
+
+export interface LastBackupFileRecord {
+  id: string;
+  handle: FileSystemFileHandle;
+  fileName: string;
   savedAt: string;
 }
 
@@ -312,6 +329,78 @@ async function readArchiveRecord(
   });
 }
 
+let idleMirrorTimer: number | null = null;
+let idleMirrorCallbackId: number | null = null;
+
+function isFastValidArchiveState(raw: unknown): raw is GradebookStoreState {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Partial<GradebookStoreState>;
+  if (!Array.isArray(candidate.classes)) return false;
+  for (let i = 0; i < candidate.classes.length; i++) {
+    const c = candidate.classes[i];
+    if (
+      !c ||
+      typeof c !== 'object' ||
+      typeof c.id !== 'string' ||
+      typeof c.name !== 'string' ||
+      !Array.isArray(c.students) ||
+      !Array.isArray(c.plates) ||
+      !Array.isArray(c.folders)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cancelScheduledIdleMirror(): void {
+  if (idleMirrorTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(idleMirrorTimer);
+    idleMirrorTimer = null;
+  }
+  if (
+    idleMirrorCallbackId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelIdleCallback === 'function'
+  ) {
+    window.cancelIdleCallback(idleMirrorCallbackId);
+    idleMirrorCallbackId = null;
+  }
+}
+
+function scheduleIdleLocalStorageMirror(
+  state: GradebookStoreState,
+  savedAt: string,
+  revision: number
+): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return;
+  }
+  cancelScheduledIdleMirror();
+  const run = () => {
+    idleMirrorTimer = null;
+    idleMirrorCallbackId = null;
+    if (revision < lastKnownRevision) return;
+    try {
+      const serialized = JSON.stringify(state);
+      tryUpdateLocalStorageMirror(serialized, true);
+      writeStorageMeta({
+        engine: 'indexeddb',
+        updatedAt: savedAt,
+        revision,
+        byteLength: serialized.length,
+      });
+    } catch {
+      // Non-critical secondary mirror
+    }
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    idleMirrorCallbackId = window.requestIdleCallback(run, { timeout: 1500 });
+  } else {
+    idleMirrorTimer = window.setTimeout(run, 120);
+  }
+}
+
 async function writeArchiveRecordAtomic(
   db: IDBDatabase,
   nextState: GradebookStoreState,
@@ -333,7 +422,7 @@ async function writeArchiveRecordAtomic(
           typeof existing.revision === 'number' && Number.isFinite(existing.revision)
             ? existing.revision + 1
             : 1;
-        if (preservePrevious && normalizeStoredState(existing.state)) {
+        if (preservePrevious && isFastValidArchiveState(existing.state)) {
           store.put({
             id: PREVIOUS_SNAPSHOT_ID,
             state: existing.state,
@@ -417,10 +506,18 @@ export async function requestPersistentStorageBestEffort(): Promise<boolean> {
  * synchronously before the browser tears down the page, and refreshes the
  * lightweight localStorage mirror when size allows.
  */
-export function flushArchiveEmergencySync(state: GradebookStoreState): void {
-  const normalized = normalizeStoredState(state);
+export function flushArchiveEmergencySync(
+  state: GradebookStoreState,
+  options?: { trustedNormalized?: boolean }
+): void {
+  const normalized = options?.trustedNormalized
+    ? isFastValidArchiveState(state)
+      ? state
+      : null
+    : normalizeStoredState(state);
   if (!normalized) return;
 
+  cancelScheduledIdleMirror();
   const savedAt = new Date().toISOString();
   let serialized = '';
   try {
@@ -461,14 +558,18 @@ export function flushArchiveEmergencySync(state: GradebookStoreState): void {
 
 /**
  * Persists the authoritative gradebook archive locally in IndexedDB (primary),
- * maintaining a previous_snapshot recovery slot and a secondary localStorage
- * mirror when payload size allows.
+ * maintaining a previous_snapshot recovery slot and updating a secondary
+ * localStorage mirror asynchronously during browser idle time.
  */
 export async function persistArchiveLocally(
   state: GradebookStoreState,
-  options?: { preservePrevious?: boolean }
+  options?: { preservePrevious?: boolean; trustedNormalized?: boolean }
 ): Promise<LocalPersistResult> {
-  const normalized = normalizeStoredState(state);
+  const normalized = options?.trustedNormalized
+    ? isFastValidArchiveState(state)
+      ? state
+      : null
+    : normalizeStoredState(state);
   if (!normalized) {
     return {
       ok: false,
@@ -480,22 +581,6 @@ export async function persistArchiveLocally(
     };
   }
 
-  let serialized = '';
-  try {
-    serialized = JSON.stringify(normalized);
-  } catch {
-    return {
-      ok: false,
-      engine: 'indexeddb',
-      savedAt: new Date().toISOString(),
-      revision: 0,
-      byteLength: 0,
-      error: 'Impossibile serializzare l’archivio locale.',
-    };
-  }
-
-  const byteLength = new Blob([serialized]).size;
-
   if (isIndexedDbAvailable()) {
     try {
       const db = await openLocalDb();
@@ -504,19 +589,20 @@ export async function persistArchiveLocally(
         normalized,
         options
       );
-      tryUpdateLocalStorageMirror(serialized, true);
+      const prevBytes = readStorageMeta()?.byteLength ?? 0;
       writeStorageMeta({
         engine: 'indexeddb',
         updatedAt: savedAt,
         revision,
-        byteLength,
+        byteLength: prevBytes,
       });
+      scheduleIdleLocalStorageMirror(normalized, savedAt, revision);
       return {
         ok: true,
         engine: 'indexeddb',
         savedAt,
         revision,
-        byteLength,
+        byteLength: prevBytes,
       };
     } catch {
       // If cached handle went stale, reset and retry once before falling back
@@ -528,21 +614,36 @@ export async function persistArchiveLocally(
           normalized,
           options
         );
-        tryUpdateLocalStorageMirror(serialized, true);
+        const prevBytes = readStorageMeta()?.byteLength ?? 0;
         writeStorageMeta({
           engine: 'indexeddb',
           updatedAt: savedAt,
           revision,
-          byteLength,
+          byteLength: prevBytes,
         });
+        scheduleIdleLocalStorageMirror(normalized, savedAt, revision);
         return {
           ok: true,
           engine: 'indexeddb',
           savedAt,
           revision,
-          byteLength,
+          byteLength: prevBytes,
         };
       } catch {
+        let serialized = '';
+        try {
+          serialized = JSON.stringify(normalized);
+        } catch {
+          return {
+            ok: false,
+            engine: 'indexeddb',
+            savedAt: new Date().toISOString(),
+            revision: 0,
+            byteLength: 0,
+            error: 'Impossibile serializzare l’archivio locale.',
+          };
+        }
+        const byteLength = serialized.length;
         const lsSaved = tryUpdateLocalStorageMirror(serialized, false);
         const savedAt = new Date().toISOString();
         if (lsSaved) {
@@ -575,6 +676,20 @@ export async function persistArchiveLocally(
   }
 
   // Browser without IndexedDB: fallback to localStorage
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(normalized);
+  } catch {
+    return {
+      ok: false,
+      engine: 'localstorage',
+      savedAt: new Date().toISOString(),
+      revision: 0,
+      byteLength: 0,
+      error: 'Impossibile serializzare l’archivio locale.',
+    };
+  }
+  const byteLength = serialized.length;
   const savedAt = new Date().toISOString();
   const lsSaved = tryUpdateLocalStorageMirror(serialized, false);
   if (lsSaved) {
@@ -853,6 +968,123 @@ export async function clearBackupDirectoryHandle(): Promise<void> {
     await new Promise<void>((resolve) => {
       const tx = db.transaction(HANDLES_STORE, 'readwrite');
       tx.objectStore(HANDLES_STORE).delete(BACKUP_DIR_HANDLE_ID);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  }
+}
+
+export function readLastBackupMeta(): LastBackupMeta | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_BACKUP_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastBackupMeta>;
+    if (
+      typeof parsed.fileName !== 'string' ||
+      !parsed.fileName.trim() ||
+      (parsed.method !== 'directory' &&
+        parsed.method !== 'file_picker' &&
+        parsed.method !== 'download') ||
+      typeof parsed.savedAt !== 'string' ||
+      !parsed.savedAt.trim()
+    ) {
+      return null;
+    }
+    return {
+      fileName: parsed.fileName,
+      folderName:
+        typeof parsed.folderName === 'string' && parsed.folderName.trim()
+          ? parsed.folderName.trim()
+          : null,
+      method: parsed.method,
+      savedAt: parsed.savedAt,
+      sizeBytes:
+        typeof parsed.sizeBytes === 'number' &&
+        Number.isFinite(parsed.sizeBytes) &&
+        parsed.sizeBytes >= 0
+          ? parsed.sizeBytes
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastBackupMeta(meta: LastBackupMeta): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_BACKUP_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Non-critical metadata
+  }
+}
+
+export async function getSavedLastBackupFileHandle(): Promise<{
+  handle: FileSystemFileHandle;
+  fileName: string;
+  savedAt: string;
+} | null> {
+  if (!isIndexedDbAvailable()) return null;
+  try {
+    const db = await openLocalDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(HANDLES_STORE, 'readonly');
+      const store = tx.objectStore(HANDLES_STORE);
+      const req = store.get(LAST_BACKUP_FILE_HANDLE_ID);
+      req.onsuccess = () => {
+        const rec = req.result as LastBackupFileRecord | undefined;
+        if (!rec?.handle) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          handle: rec.handle,
+          fileName: rec.fileName || rec.handle.name || 'backup.json',
+          savedAt: rec.savedAt,
+        });
+      };
+      req.onerror = () => reject(new Error('Errore lettura ultimo file di backup.'));
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLastBackupFileHandle(
+  handle: FileSystemFileHandle
+): Promise<boolean> {
+  if (!isIndexedDbAvailable()) return false;
+  try {
+    const db = await openLocalDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(HANDLES_STORE, 'readwrite');
+      const store = tx.objectStore(HANDLES_STORE);
+      store.put({
+        id: LAST_BACKUP_FILE_HANDLE_ID,
+        handle,
+        fileName: handle.name || 'backup.json',
+        savedAt: new Date().toISOString(),
+      } satisfies LastBackupFileRecord);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(new Error('Errore salvataggio riferimento ultimo backup.'));
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearLastBackupFileHandle(): Promise<void> {
+  if (!isIndexedDbAvailable()) return;
+  try {
+    const db = await openLocalDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(HANDLES_STORE, 'readwrite');
+      tx.objectStore(HANDLES_STORE).delete(LAST_BACKUP_FILE_HANDLE_ID);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

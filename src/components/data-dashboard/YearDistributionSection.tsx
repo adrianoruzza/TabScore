@@ -126,7 +126,7 @@ export function YearDistributionSection({
                   onClick={() =>
                     onSelectClass(isSelected ? null : cls.classId)
                   }
-                  className={`group block w-full rounded-md border px-3.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                  className={`group block w-full rounded-md border px-3.5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     isSelected
                       ? 'border-blue-300 bg-blue-50/50'
                       : 'border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/60'
@@ -157,7 +157,7 @@ export function YearDistributionSection({
                         {barWidthPct > 0 && (
                           <div
                             style={{ width: `${barWidthPct}%` }}
-                            className={`h-full rounded-sm transition-all duration-200 ${
+                            className={`h-full rounded-sm ${
                               isSelected
                                 ? 'bg-blue-700'
                                 : 'bg-blue-600/85 group-hover:bg-blue-700'
@@ -211,7 +211,7 @@ export function YearDistributionSection({
                   type="button"
                   role="listitem"
                   onClick={() => handleToggleYear(row.yearLevel)}
-                  className="group block w-full rounded-md border border-slate-200/80 bg-white px-3.5 py-3 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  className="group block w-full rounded-md border border-slate-200/80 bg-white px-3.5 py-3 text-left hover:border-slate-300 hover:bg-slate-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                 >
                   <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-12 sm:gap-4">
                     {/* Year label & class count */}
@@ -239,7 +239,7 @@ export function YearDistributionSection({
                         {barWidthPct > 0 && (
                           <div
                             style={{ width: `${barWidthPct}%` }}
-                            className={`h-full rounded-sm transition-all duration-200 ${
+                            className={`h-full rounded-sm ${
                               isUnclassified
                                 ? 'bg-slate-500 group-hover:bg-slate-600'
                                 : 'bg-blue-600/85 group-hover:bg-blue-700'

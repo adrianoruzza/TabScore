@@ -114,7 +114,7 @@ export function SupportDistributionSection({
                       tabIndex={0}
                       role="button"
                       aria-pressed={isSelected}
-                      className={`cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
+                      className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
                         isSelected
                           ? 'bg-blue-50/70'
                           : 'bg-white hover:bg-slate-50'
@@ -310,7 +310,7 @@ export function SupportDistributionSection({
                               type="button"
                               onClick={() => handleToggleClass(cls.classId)}
                               title={`${cls.className}: DSA ${cls.support.dsa}, BES ${cls.support.bes}, H ${cls.support.h} (totale ${cls.totalStudents} studenti)`}
-                              className={`group flex h-full min-w-[76px] max-w-[136px] flex-1 items-end justify-center gap-1.5 rounded-t-md px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                              className={`group flex h-full min-w-[76px] max-w-[136px] flex-1 items-end justify-center gap-1.5 rounded-t-md px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                                 isSelected
                                   ? 'bg-blue-50/70'
                                   : 'hover:bg-slate-50/80'
@@ -340,7 +340,7 @@ export function SupportDistributionSection({
                                             : '#e2e8f0',
                                         minHeight: count > 0 ? '4px' : '2px',
                                       }}
-                                      className="w-full rounded-t-[3px] transition-all duration-200"
+                                      className="w-full rounded-t-[3px]"
                                     />
                                   </div>
                                 );
@@ -361,7 +361,7 @@ export function SupportDistributionSection({
                             type="button"
                             onClick={() => handleToggleClass(cls.classId)}
                             title={cls.className}
-                            className={`min-w-[76px] max-w-[136px] flex-1 truncate px-1 text-center text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                            className={`min-w-[76px] max-w-[136px] flex-1 truncate px-1 text-center text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                               isSelected
                                 ? 'font-semibold text-blue-800'
                                 : 'font-medium text-slate-600 hover:text-slate-900'

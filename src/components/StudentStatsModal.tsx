@@ -353,7 +353,7 @@ export function StudentStatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-2 backdrop-blur-[1px] sm:p-3"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-2 sm:p-3"
       role="dialog"
       aria-modal="true"
       aria-labelledby="student-stats-title"
@@ -1035,7 +1035,7 @@ export function StudentStatsModal({
                             <tr
                               key={folder.id}
                               onClick={() => setFocusedFolderId(folder.id)}
-                              className={`cursor-pointer transition-colors ${
+                              className={`cursor-pointer ${
                                 isFocused
                                   ? 'bg-blue-50/70'
                                   : 'hover:bg-slate-50'

@@ -416,7 +416,7 @@ export function RapidGradePicker({
                   }
                 }}
                 style={getGradeColorStyle(num, { includeBorder: true })}
-                className={`flex h-11 touch-none items-center justify-center rounded-md border font-mono text-base font-bold tabular-nums transition-all hover:brightness-95 active:brightness-90 ${
+                className={`flex h-11 touch-none items-center justify-center rounded-md border font-mono text-base font-bold tabular-nums hover:brightness-95 active:brightness-90 ${
                   isContextOwner
                     ? 'ring-2 ring-slate-900 ring-offset-1 brightness-95'
                     : isSelected
@@ -439,7 +439,7 @@ export function RapidGradePicker({
             data-rapid-context-menu="true"
             role="menu"
             aria-label={`Varianti voto ${contextMenu.base}`}
-            className={`absolute right-0 left-0 z-30 rounded-lg border border-slate-300 bg-white/98 p-1.5 shadow-xl ring-1 ring-slate-900/10 backdrop-blur-[2px] ${menuPositionClass}`}
+            className={`absolute right-0 left-0 z-30 rounded-lg border border-slate-300 bg-white p-1.5 shadow-xl ring-1 ring-slate-900/10 ${menuPositionClass}`}
           >
             <div className="mb-1 flex items-center justify-between px-1">
               <span className="font-mono text-[10px] font-semibold text-slate-600">
@@ -476,7 +476,7 @@ export function RapidGradePicker({
                       includeBorder: true,
                     })}
                     title={`${opt.label} (${opt.decimalLabel})`}
-                    className={`flex min-h-[46px] flex-col items-center justify-center rounded-md border px-1 py-1 font-mono tabular-nums transition-all hover:brightness-95 ${
+                    className={`flex min-h-[46px] flex-col items-center justify-center rounded-md border px-1 py-1 font-mono tabular-nums hover:brightness-95 ${
                       isHovered || isSelected
                         ? 'ring-2 ring-blue-700 ring-offset-1 brightness-95'
                         : ''

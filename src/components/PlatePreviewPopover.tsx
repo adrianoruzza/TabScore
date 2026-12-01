@@ -152,21 +152,22 @@ export function PlatePreviewPopover({
         onClose();
       }
     };
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (
         popoverRef.current &&
         !popoverRef.current.contains(target) &&
-        !target?.closest(`[data-plate-preview-trigger="${plate.id}"]`)
+        !target?.closest('[data-plate-preview-trigger]') &&
+        !target?.closest('[data-grid-popover-trigger="true"]')
       ) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
-    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('pointerdown', handleClickOutside);
     return () => {
       window.removeEventListener('keydown', handleKey);
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('pointerdown', handleClickOutside);
     };
   }, [onClose, plate.id]);
 
@@ -342,6 +343,7 @@ export function PlatePreviewPopover({
                 <img
                   src={plate.imageDataUrl}
                   alt={`Anteprima ${plate.title}`}
+                  decoding="async"
                   onError={() => setImgError(true)}
                   onClick={() => {
                     onClose();
@@ -403,7 +405,7 @@ export function PlatePreviewPopover({
             }}
             onDragLeave={() => setIsDraggingFile(false)}
             onDrop={handleDrop}
-            className={`flex flex-col items-center justify-center rounded-md border border-dashed px-4 py-5 text-center transition-colors ${
+            className={`flex flex-col items-center justify-center rounded-md border border-dashed px-4 py-5 text-center ${
               isDraggingFile
                 ? 'border-blue-500 bg-blue-50'
                 : 'border-slate-300 bg-slate-50/70'

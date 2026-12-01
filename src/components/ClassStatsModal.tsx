@@ -268,7 +268,7 @@ export function ClassStatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 backdrop-blur-[1px] sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="class-stats-title"
@@ -317,7 +317,7 @@ export function ClassStatsModal({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                 activeTab === tab.id
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:bg-white hover:text-slate-900'

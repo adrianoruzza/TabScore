@@ -24,18 +24,22 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import type {
   ClassData,
+  ClassSettings,
   FolderDelivery,
   FolderDeliveryStatus,
+  FolderStudentRecord,
   Plate,
   PlateEvaluation,
   Student,
 } from '../types/gradebook';
 import {
   calculateFolderEvaluation,
+  calculateStudentFolderEvaluation,
   computeFolderDeliveryCounts,
   EMPTY_EVALUATION,
   EMPTY_FOLDER_RECORD,
@@ -239,7 +243,7 @@ export function GradeTable({
     rect: DOMRect;
   } | null>(null);
   const [viewerPlateId, setViewerPlateId] = useState<string | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const dragIndexRef = useRef<number | null>(null);
   const [editingTitlePlateId, setEditingTitlePlateId] = useState<string | null>(
     null
   );
@@ -498,41 +502,76 @@ export function GradeTable({
     editingTitlePlateId,
   ]);
 
-  const handleStudentHoldStart = (
-    e: ReactPointerEvent<HTMLTableCellElement>,
-    studentId: string
-  ) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (isAppWorkspacePinching(scrollContainerRef.current)) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, [data-no-row-highlight="true"]')) {
-      return;
-    }
-
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-
-    const pointerId = e.pointerId;
-    holdStateRef.current = {
-      studentId,
-      pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      activated: false,
-    };
-
-    holdTimerRef.current = window.setTimeout(() => {
-      if (
-        holdStateRef.current &&
-        holdStateRef.current.pointerId === pointerId
-      ) {
-        holdStateRef.current.activated = true;
-        setHighlightedStudentId(studentId);
+  const handleStudentHoldStart = useCallback(
+    (e: ReactPointerEvent<HTMLTableCellElement>, studentId: string) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (isAppWorkspacePinching(scrollContainerRef.current)) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, [data-no-row-highlight="true"]')) {
+        return;
       }
-    }, HOLD_HIGHLIGHT_DELAY_MS);
-  };
+
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+
+      const pointerId = e.pointerId;
+      holdStateRef.current = {
+        studentId,
+        pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        activated: false,
+      };
+
+      holdTimerRef.current = window.setTimeout(() => {
+        if (
+          holdStateRef.current &&
+          holdStateRef.current.pointerId === pointerId
+        ) {
+          holdStateRef.current.activated = true;
+          setHighlightedStudentId(studentId);
+        }
+      }, HOLD_HIGHLIGHT_DELAY_MS);
+    },
+    []
+  );
+
+  const handleRowDragStart = useCallback(
+    (e: ReactDragEvent<HTMLSpanElement>, realIdx: number) => {
+      dragIndexRef.current = realIdx;
+      const row = e.currentTarget.closest('tr');
+      if (row && e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(realIdx));
+        e.dataTransfer.setDragImage(row, 16, 16);
+      }
+    },
+    []
+  );
+
+  const handleRowDragOver = useCallback(
+    (e: ReactDragEvent<HTMLTableRowElement>) => {
+      if (dragIndexRef.current !== null) e.preventDefault();
+    },
+    []
+  );
+
+  const handleRowDrop = useCallback(
+    (targetRealIdx: number) => {
+      const from = dragIndexRef.current;
+      if (from !== null && from !== targetRealIdx) {
+        onReorderStudent(from, targetRealIdx);
+      }
+      dragIndexRef.current = null;
+    },
+    [onReorderStudent]
+  );
+
+  const handleRowDragEnd = useCallback(() => {
+    dragIndexRef.current = null;
+  }, []);
 
   const studentW = useMemo(() => {
     const _fontTick = fontsReadyTick;
@@ -608,21 +647,10 @@ export function GradeTable({
     [classData.plates]
   );
 
-  const folderEvalMap = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof calculateFolderEvaluation>>();
-    if (classData.folders.length === 0 || classData.students.length === 0) {
-      return map;
-    }
-    for (const stu of classData.students) {
-      for (const folder of classData.folders) {
-        map.set(
-          `${stu.id}::${folder.id}`,
-          calculateFolderEvaluation(classData, stu.id, folder)
-        );
-      }
-    }
-    return map;
-  }, [classData]);
+  const plateMap = useMemo(
+    () => new Map(classData.plates.map((p) => [p.id, p])),
+    [classData.plates]
+  );
 
   const folderDateColorMaps = useMemo(() => {
     const byFolder = new Map<string, Map<string, DeliveryDateColor>>();
@@ -807,23 +835,25 @@ export function GradeTable({
 
   const handleFocusGradeCell = useCallback(
     (studentId: string, plateId: string) => {
-      setFocusedGradeCell({ studentId, plateId });
+      setFocusedGradeCell((prev) =>
+        prev?.studentId === studentId && prev.plateId === plateId
+          ? prev
+          : { studentId, plateId }
+      );
     },
     []
   );
 
   const handleClearFocusGradeCell = useCallback(() => {
-    setFocusedGradeCell(null);
+    setFocusedGradeCell((prev) => (prev === null ? prev : null));
   }, []);
 
   const handleBlurGradeCell = useCallback(
     (relatedTarget: EventTarget | null) => {
-      window.requestAnimationFrame(() => {
-        if (activePopoverRef.current) return;
-        const el = relatedTarget as HTMLElement | null;
-        if (el && el.closest?.('[data-grade-cell]')) return;
-        setFocusedGradeCell(null);
-      });
+      if (activePopoverRef.current) return;
+      const el = relatedTarget as HTMLElement | null;
+      if (el && el.closest?.('[data-grade-cell]')) return;
+      setFocusedGradeCell((prev) => (prev === null ? prev : null));
     },
     []
   );
@@ -834,8 +864,14 @@ export function GradeTable({
       setActiveDatePopover(null);
       setActiveFolderGradePopover(null);
       setActivePlatePreview(null);
-      setFocusedGradeCell(null);
-      setActivePopover({ mode: 'status', studentId, plateId, rect });
+      setFocusedGradeCell((prev) => (prev === null ? prev : null));
+      setActivePopover((prev) =>
+        prev?.mode === 'status' &&
+        prev.studentId === studentId &&
+        prev.plateId === plateId
+          ? null
+          : { mode: 'status', studentId, plateId, rect }
+      );
     },
     []
   );
@@ -846,8 +882,18 @@ export function GradeTable({
       setActiveDatePopover(null);
       setActiveFolderGradePopover(null);
       setActivePlatePreview(null);
-      setFocusedGradeCell({ studentId, plateId });
-      setActivePopover({ mode: 'grade', studentId, plateId, rect });
+      setFocusedGradeCell((prev) =>
+        prev?.studentId === studentId && prev.plateId === plateId
+          ? prev
+          : { studentId, plateId }
+      );
+      setActivePopover((prev) =>
+        prev?.mode === 'grade' &&
+        prev.studentId === studentId &&
+        prev.plateId === plateId
+          ? null
+          : { mode: 'grade', studentId, plateId, rect }
+      );
     },
     []
   );
@@ -858,8 +904,12 @@ export function GradeTable({
       setActivePopover(null);
       setActiveFolderGradePopover(null);
       setActivePlatePreview(null);
-      setFocusedGradeCell(null);
-      setActiveDatePopover({ studentId, folderId, rect });
+      setFocusedGradeCell((prev) => (prev === null ? prev : null));
+      setActiveDatePopover((prev) =>
+        prev?.studentId === studentId && prev.folderId === folderId
+          ? null
+          : { studentId, folderId, rect }
+      );
     },
     []
   );
@@ -879,8 +929,12 @@ export function GradeTable({
       setActivePopover(null);
       setActiveDatePopover(null);
       setActivePlatePreview(null);
-      setFocusedGradeCell(null);
-      setActiveFolderGradePopover({ studentId, folderId, rect });
+      setFocusedGradeCell((prev) => (prev === null ? prev : null));
+      setActiveFolderGradePopover((prev) =>
+        prev?.studentId === studentId && prev.folderId === folderId
+          ? null
+          : { studentId, folderId, rect }
+      );
     },
     []
   );
@@ -1176,7 +1230,7 @@ export function GradeTable({
                     <button
                       type="button"
                       onClick={onOpenStats}
-                      className="inline-flex h-7 w-fit items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 whitespace-nowrap"
+                      className="inline-flex h-7 w-fit items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 whitespace-nowrap"
                     >
                       <BarChart3 className="h-3.5 w-3.5 text-blue-700" />
                       Statistiche classe
@@ -1236,7 +1290,7 @@ export function GradeTable({
                       }}
                       className={`group/ph sticky top-0 ${
                         isEditingTitle ? 'z-30' : 'z-20'
-                      } ${row1HeightClass} border-b border-slate-300 px-0.5 py-0.5 align-top transition-colors ${
+                      } ${row1HeightClass} border-b border-slate-300 px-0.5 py-0.5 align-top ${
                         endsGroup
                           ? 'border-r-2 border-r-slate-500'
                           : 'border-r-2 border-r-slate-400'
@@ -1350,7 +1404,7 @@ export function GradeTable({
                                     : `Anteprima immagine Tav. ${p.number} (clicca per aprire o chiudere)`
                                   : `Apri area anteprima / carica PNG, JPG o PDF per Tav. ${p.number}`
                               }
-                              className={`rounded p-0.5 transition-colors ${
+                              className={`rounded p-0.5 ${
                                 activePlatePreview?.plateId === p.id
                                   ? 'bg-blue-700 text-white'
                                   : p.imageDataUrl
@@ -1405,7 +1459,7 @@ export function GradeTable({
                       minWidth: folderW,
                       maxWidth: folderW,
                     }}
-                    className={`sticky top-0 z-20 ${row1HeightClass} border-r-2 border-b border-l-2 border-blue-300 px-1.5 py-1.5 align-top transition-colors ${
+                    className={`sticky top-0 z-20 ${row1HeightClass} border-r-2 border-b border-l-2 border-blue-300 px-1.5 py-1.5 align-top ${
                       isCollapsed ? 'bg-blue-100/85' : 'bg-blue-50'
                     }`}
                   >
@@ -1432,7 +1486,7 @@ export function GradeTable({
                                 ? `Espandi le tavole di ${f.title}`
                                 : `Compatta/nascondi le tavole di ${f.title}`
                             }
-                            className={`inline-flex items-center rounded border p-1 transition-colors ${
+                            className={`inline-flex items-center rounded border p-1 ${
                               isCollapsed
                                 ? 'border-blue-400 bg-blue-700 text-white hover:bg-blue-800'
                                 : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-100'
@@ -1509,7 +1563,7 @@ export function GradeTable({
                           type="button"
                           onClick={() => onOpenFolderStats(f)}
                           title={`Statistiche classe per ${f.title}`}
-                          className="inline-flex w-full items-center justify-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-blue-900 shadow-2xs transition-colors hover:border-blue-300 hover:bg-blue-100/70 whitespace-nowrap"
+                          className="inline-flex w-full items-center justify-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-blue-900 shadow-2xs hover:border-blue-300 hover:bg-blue-100/70 whitespace-nowrap"
                         >
                           <BarChart3 className="h-3 w-3 shrink-0 text-blue-700" />
                           Statistiche classe
@@ -1604,319 +1658,72 @@ export function GradeTable({
               </tr>
             ) : (
               sortedStudents.map((stu, visibleIdx) => {
-                const fullName = `${stu.lastName} ${stu.firstName}`.trim();
                 const realIdx = studentIndexMap.get(stu.id) ?? visibleIdx;
-                const canReorder = true;
                 const hasRowHighlight = highlightedStudentId !== null;
                 const isRowHighlighted = highlightedStudentId === stu.id;
                 const isRowDimmed = hasRowHighlight && !isRowHighlighted;
 
+                const activeStatusPlateId =
+                  activePopover?.mode === 'status' &&
+                  activePopover.studentId === stu.id
+                    ? activePopover.plateId
+                    : null;
+                const activeGradePlateId =
+                  activePopover?.mode === 'grade' &&
+                  activePopover.studentId === stu.id
+                    ? activePopover.plateId
+                    : !activePopover && focusedGradeCell?.studentId === stu.id
+                    ? focusedGradeCell.plateId
+                    : null;
+                const activeDateFolderId =
+                  activeDatePopover?.studentId === stu.id
+                    ? activeDatePopover.folderId
+                    : null;
+                const activeFolderGradeFolderId =
+                  activeFolderGradePopover?.studentId === stu.id
+                    ? activeFolderGradePopover.folderId
+                    : null;
+
                 return (
-                  <tr
+                  <StudentGridRow
                     key={stu.id}
-                    onDragOver={(e) => {
-                      if (dragIndex !== null) e.preventDefault();
-                    }}
-                    onDrop={() => {
-                      if (dragIndex !== null && dragIndex !== realIdx) {
-                        onReorderStudent(dragIndex, realIdx);
-                      }
-                      setDragIndex(null);
-                    }}
-                    onDragEnd={() => setDragIndex(null)}
-                    className={`group/row transition-colors duration-150 ${
-                      isRowHighlighted
-                        ? 'bg-blue-50/50'
-                        : isRowDimmed
-                        ? '[&_button]:opacity-40 [&_button]:grayscale-[40%] [&_input]:opacity-40'
-                        : 'hover:bg-slate-50/80'
-                    }`}
-                  >
-                    {/* Sticky Student Name Column */}
-                    <td
-                      onPointerDown={(e) => handleStudentHoldStart(e, stu.id)}
-                      onContextMenu={(e) => e.preventDefault()}
-                      style={{
-                        width: dims.studentW,
-                        minWidth: dims.studentW,
-                        maxWidth: dims.studentW,
-                        WebkitUserSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                        userSelect: 'none',
-                      }}
-                      className={`sticky left-0 z-10 h-[34px] select-none border-r-2 border-b border-slate-200 border-r-slate-300 px-1.5 py-0 transition-colors duration-150 ${
-                        isRowHighlighted
-                          ? 'bg-blue-100 text-blue-950 shadow-[inset_0_2px_0_0_#2563eb,inset_0_-2px_0_0_#2563eb,inset_2px_0_0_0_#2563eb,2px_0_6px_-2px_rgba(37,99,235,0.28)]'
-                          : isRowDimmed
-                          ? 'bg-slate-200/95 shadow-[2px_0_5px_-2px_rgba(15,23,42,0.06)]'
-                          : 'bg-white group-hover/row:bg-slate-50 shadow-[2px_0_5px_-2px_rgba(15,23,42,0.08)]'
-                      }`}
-                    >
-                      <div
-                        className={`relative flex h-full items-center gap-1 transition-opacity duration-150 ${
-                          isRowDimmed ? 'opacity-45' : ''
-                        }`}
-                      >
-                        {canReorder && (
-                          <span
-                            data-no-row-highlight="true"
-                            draggable={canReorder}
-                            onDragStart={(e) => {
-                              setDragIndex(realIdx);
-                              const row = e.currentTarget.closest('tr');
-                              if (row && e.dataTransfer) {
-                                e.dataTransfer.effectAllowed = 'move';
-                                e.dataTransfer.setData(
-                                  'text/plain',
-                                  String(realIdx)
-                                );
-                                e.dataTransfer.setDragImage(row, 16, 16);
-                              }
-                            }}
-                            onDragEnd={() => setDragIndex(null)}
-                            className="shrink-0 cursor-grab text-slate-300 hover:text-slate-500 active:cursor-grabbing"
-                            title="Trascina per riordinare"
-                          >
-                            <GripVertical className="h-3 w-3" />
-                          </span>
-                        )}
-                        <span
-                          className={`w-6 shrink-0 font-mono text-[10px] tabular-nums ${
-                            isRowHighlighted
-                              ? 'font-semibold text-blue-800'
-                              : 'text-slate-400'
-                          }`}
-                          title={
-                            stu.supportNeeds && stu.supportNeeds.length > 0
-                              ? `Indicazioni: ${stu.supportNeeds.join(', ')}`
-                              : undefined
-                          }
-                        >
-                          {visibleIdx + 1}.
-                          {stu.supportNeeds && stu.supportNeeds.length > 0 && (
-                            <span
-                              aria-label={`Indicazioni: ${stu.supportNeeds.join(', ')}`}
-                              className="ml-0.5 font-sans text-[11px] font-bold text-amber-600"
-                            >
-                              *
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className={`min-w-0 flex-1 truncate text-[12.5px] ${
-                            isRowHighlighted
-                              ? 'font-semibold text-blue-950'
-                              : 'font-medium text-slate-900'
-                          }`}
-                          title={fullName}
-                        >
-                          {fullName}
-                        </span>
-
-                        <div
-                          data-no-row-highlight="true"
-                          className={`absolute top-1/2 right-0 -translate-y-1/2 items-center gap-0.5 rounded border border-slate-200 bg-slate-50/95 px-0.5 py-0.5 shadow-sm ${
-                            isRowHighlighted
-                              ? 'flex'
-                              : 'hidden group-hover/row:flex group-focus-within/row:flex'
-                          }`}
-                        >
-                          {canReorder && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={realIdx === 0}
-                                onClick={() =>
-                                  onReorderStudent(realIdx, realIdx - 1)
-                                }
-                                title="Sposta su"
-                                className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-30"
-                              >
-                                <ArrowUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  realIdx === sortedStudents.length - 1
-                                }
-                                onClick={() =>
-                                  onReorderStudent(realIdx, realIdx + 1)
-                                }
-                                title="Sposta giù"
-                                className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-30"
-                              >
-                                <ArrowDown className="h-3 w-3" />
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenStudentStats(stu)}
-                            title="Statistiche"
-                            aria-label={`Statistiche di ${fullName}`}
-                            className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-blue-700"
-                          >
-                            <BarChart3 className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onEditStudent(stu)}
-                            title="Modifica studente"
-                            className="rounded p-0.5 text-slate-500 hover:bg-slate-200/70 hover:text-blue-700"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteStudent(stu)}
-                            title="Elimina studente"
-                            className="rounded p-0.5 text-slate-500 hover:bg-rose-100 hover:text-rose-700"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Plate & Cartellina Cells */}
-                    {columns.map((col, colIdx) => {
-                      if (col.kind === 'plate') {
-                        const p = col.plate;
-                        const cell =
-                          classData.evaluations[stu.id]?.[p.id] ??
-                          EMPTY_EVALUATION;
-                        const statusMeta = cell.status
-                          ? STATUS_META[cell.status]
-                          : null;
-
-                        const nextCol = columns[colIdx + 1];
-                        const endsGroup =
-                          nextCol &&
-                          (nextCol.kind === 'folder' ||
-                            (nextCol.kind === 'plate' &&
-                              nextCol.groupIdx !== col.groupIdx));
-
-                        const isStatusSelected =
-                          activePopover?.mode === 'status' &&
-                          activePopover.studentId === stu.id &&
-                          activePopover.plateId === p.id;
-
-                        const isGradeSelected =
-                          (activePopover?.mode === 'grade' &&
-                            activePopover.studentId === stu.id &&
-                            activePopover.plateId === p.id) ||
-                          (!activePopover &&
-                            focusedGradeCell?.studentId === stu.id &&
-                            focusedGradeCell?.plateId === p.id);
-
-                        const statusCellBg = statusMeta
-                          ? cell.status === 'SI'
-                            ? cell.wasNo
-                              ? 'bg-lime-200/80 text-lime-950 hover:bg-lime-300/75'
-                              : 'bg-emerald-100/85 text-emerald-950 hover:bg-emerald-200/70'
-                            : cell.status === 'NO'
-                            ? 'bg-rose-100/85 text-rose-950 hover:bg-rose-200/70'
-                            : cell.status === 'ASS'
-                            ? 'bg-yellow-100/90 text-yellow-950 hover:bg-yellow-200/70'
-                            : 'bg-orange-100/85 text-orange-950 hover:bg-orange-200/70'
-                          : isRowHighlighted
-                          ? 'bg-blue-50/50 text-slate-300 hover:bg-blue-100/70'
-                          : 'bg-white text-slate-300 hover:bg-slate-100';
-
-                        return (
-                          <FragmentPlateCells
-                            key={`cell-${stu.id}-${p.id}`}
-                            studentId={stu.id}
-                            plateId={p.id}
-                            stColW={dims.stColW}
-                            gradeColW={dims.gradeColW}
-                            endsGroup={Boolean(endsGroup)}
-                            statusCellBg={statusCellBg}
-                            isStatusSelected={isStatusSelected}
-                            isGradeSelected={isGradeSelected}
-                            isRowHighlighted={isRowHighlighted}
-                            isRowDimmed={isRowDimmed}
-                            cell={cell}
-                            statusLabel={
-                              statusMeta ? statusMeta.label : 'Nessuno stato'
-                            }
-                            studentName={fullName}
-                            plateNumber={p.number}
-                            onClickStatus={handleOpenCellStatus}
-                            onClickGrade={handleOpenCellGrade}
-                            onFocusGrade={handleFocusGradeCell}
-                            onBlurGrade={handleBlurGradeCell}
-                            onFocusStatus={handleClearFocusGradeCell}
-                          />
-                        );
-                      }
-
-                      // Compact Cartellina 4 subcolumns
-                      const f = col.folder;
-                      const rec =
-                        classData.folderRecords[stu.id]?.[f.id] ??
-                        EMPTY_FOLDER_RECORD;
-                      const calc =
-                        folderEvalMap.get(`${stu.id}::${f.id}`) ??
-                        calculateFolderEvaluation(classData, stu.id, f);
-                      const isDateSelected =
-                        activeDatePopover?.studentId === stu.id &&
-                        activeDatePopover.folderId === f.id;
-                      const isFolderGradeSelected =
-                        activeFolderGradePopover?.studentId === stu.id &&
-                        activeFolderGradePopover.folderId === f.id;
-                      const totalPenalty =
-                        calc.penaltyNoTotal +
-                        calc.penaltyMissingTotal +
-                        calc.penaltyDelayTotal;
-                      const folderDateMap = folderDateColorMaps.get(f.id);
-                      const deliveryDateColor = folderDateMap
-                        ? getDeliveryDateColor(
-                            rec.actualDeliveryDate,
-                            folderDateMap
-                          )
-                        : null;
-
-                      return (
-                        <FragmentFolderCells
-                          key={`fcell-${stu.id}-${f.id}`}
-                          studentId={stu.id}
-                          folder={f}
-                          dims={dims}
-                          actualDeliveryDate={rec.actualDeliveryDate}
-                          deliveryDateColor={deliveryDateColor}
-                          status={rec.status}
-                          manualDelayDays={rec.manualDelayDays ?? 0}
-                          initialAverage={calc.initialAverage}
-                          totalPenalty={totalPenalty}
-                          isPenaltyExempt={Boolean(calc.isPenaltyExempt)}
-                          finalGrade={calc.finalGrade}
-                          isManualOverride={Boolean(calc.isManualOverride)}
-                          isConfirmed={calc.isConfirmed}
-                          isDateSelected={isDateSelected}
-                          isFolderGradeSelected={isFolderGradeSelected}
-                          isRowHighlighted={isRowHighlighted}
-                          isRowDimmed={isRowDimmed}
-                          studentName={fullName}
-                          folderTitle={f.title}
-                          onClickDate={handleOpenFolderDate}
-                          onChangeDelayDays={handleChangeFolderDelayDays}
-                          onClickFinalGrade={handleOpenFolderGrade}
-                          onOpenDetail={handleOpenFolderDetail}
-                        />
-                      );
-                    })}
-
-                    <td
-                      className={`h-[34px] w-[86px] min-w-[86px] border-r border-b border-slate-200 p-0 transition-colors duration-150 ${
-                        isRowHighlighted
-                          ? 'bg-blue-50/55 shadow-[inset_0_2px_0_0_#2563eb,inset_0_-2px_0_0_#2563eb,inset_-2px_0_0_0_#2563eb]'
-                          : isRowDimmed
-                          ? 'bg-slate-200/75'
-                          : 'bg-slate-50/30'
-                      }`}
-                    />
-                  </tr>
+                    student={stu}
+                    visibleIdx={visibleIdx}
+                    realIdx={realIdx}
+                    totalStudents={sortedStudents.length}
+                    columns={columns}
+                    dims={dims}
+                    plates={classData.plates}
+                    plateMap={plateMap}
+                    settings={classData.settings}
+                    studentEvaluations={classData.evaluations[stu.id]}
+                    studentFolderRecords={classData.folderRecords[stu.id]}
+                    folderDateColorMaps={folderDateColorMaps}
+                    activeStatusPlateId={activeStatusPlateId}
+                    activeGradePlateId={activeGradePlateId}
+                    activeDateFolderId={activeDateFolderId}
+                    activeFolderGradeFolderId={activeFolderGradeFolderId}
+                    isRowHighlighted={isRowHighlighted}
+                    isRowDimmed={isRowDimmed}
+                    onHoldStart={handleStudentHoldStart}
+                    onDragStartRow={handleRowDragStart}
+                    onDragOverRow={handleRowDragOver}
+                    onDropRow={handleRowDrop}
+                    onDragEndRow={handleRowDragEnd}
+                    onReorderStudent={onReorderStudent}
+                    onOpenStudentStats={onOpenStudentStats}
+                    onEditStudent={onEditStudent}
+                    onDeleteStudent={onDeleteStudent}
+                    onClickStatus={handleOpenCellStatus}
+                    onClickGrade={handleOpenCellGrade}
+                    onFocusGrade={handleFocusGradeCell}
+                    onBlurGrade={handleBlurGradeCell}
+                    onFocusStatus={handleClearFocusGradeCell}
+                    onClickDate={handleOpenFolderDate}
+                    onChangeDelayDays={handleChangeFolderDelayDays}
+                    onClickFinalGrade={handleOpenFolderGrade}
+                    onOpenDetail={handleOpenFolderDetail}
+                  />
                 );
               })
             )}
@@ -2214,6 +2021,374 @@ const FragmentFolderSubHeaders = memo(function FragmentFolderSubHeaders({
   );
 });
 
+const StudentGridRow = memo(function StudentGridRow({
+  student,
+  visibleIdx,
+  realIdx,
+  totalStudents,
+  columns,
+  dims,
+  plates,
+  plateMap,
+  settings,
+  studentEvaluations,
+  studentFolderRecords,
+  folderDateColorMaps,
+  activeStatusPlateId,
+  activeGradePlateId,
+  activeDateFolderId,
+  activeFolderGradeFolderId,
+  isRowHighlighted,
+  isRowDimmed,
+  onHoldStart,
+  onDragStartRow,
+  onDragOverRow,
+  onDropRow,
+  onDragEndRow,
+  onReorderStudent,
+  onOpenStudentStats,
+  onEditStudent,
+  onDeleteStudent,
+  onClickStatus,
+  onClickGrade,
+  onFocusGrade,
+  onBlurGrade,
+  onFocusStatus,
+  onClickDate,
+  onChangeDelayDays,
+  onClickFinalGrade,
+  onOpenDetail,
+}: {
+  student: Student;
+  visibleIdx: number;
+  realIdx: number;
+  totalStudents: number;
+  columns: ColumnItem[];
+  dims: FixedTableDims & { studentW: number };
+  plates: Plate[];
+  plateMap: Map<string, Plate>;
+  settings: ClassSettings;
+  studentEvaluations: Record<string, PlateEvaluation> | undefined;
+  studentFolderRecords: Record<string, FolderStudentRecord> | undefined;
+  folderDateColorMaps: Map<string, Map<string, DeliveryDateColor>>;
+  activeStatusPlateId: string | null;
+  activeGradePlateId: string | null;
+  activeDateFolderId: string | null;
+  activeFolderGradeFolderId: string | null;
+  isRowHighlighted: boolean;
+  isRowDimmed: boolean;
+  onHoldStart: (e: ReactPointerEvent<HTMLTableCellElement>, studentId: string) => void;
+  onDragStartRow: (e: ReactDragEvent<HTMLSpanElement>, realIdx: number) => void;
+  onDragOverRow: (e: ReactDragEvent<HTMLTableRowElement>) => void;
+  onDropRow: (targetRealIdx: number) => void;
+  onDragEndRow: () => void;
+  onReorderStudent: (fromIdx: number, toIdx: number) => void;
+  onOpenStudentStats: (student: Student) => void;
+  onEditStudent: (student: Student) => void;
+  onDeleteStudent: (student: Student) => void;
+  onClickStatus: (studentId: string, plateId: string, rect: DOMRect) => void;
+  onClickGrade: (studentId: string, plateId: string, rect: DOMRect) => void;
+  onFocusGrade: (studentId: string, plateId: string) => void;
+  onBlurGrade: (relatedTarget: EventTarget | null) => void;
+  onFocusStatus: () => void;
+  onClickDate: (studentId: string, folderId: string, rect: DOMRect) => void;
+  onChangeDelayDays: (studentId: string, folderId: string, days: number) => void;
+  onClickFinalGrade: (studentId: string, folderId: string, rect: DOMRect) => void;
+  onOpenDetail: (studentId: string, folder: FolderDelivery) => void;
+}) {
+  const fullName = `${student.lastName} ${student.firstName}`.trim();
+
+  // Per-student folder calculations: editing 1 student only recalculates THAT student's folders
+  const folderEvalMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof calculateStudentFolderEvaluation>>();
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
+      if (col.kind !== 'folder') continue;
+      const f = col.folder;
+      map.set(
+        f.id,
+        calculateStudentFolderEvaluation(
+          student,
+          plates,
+          settings,
+          studentEvaluations,
+          studentFolderRecords?.[f.id],
+          f,
+          plateMap
+        )
+      );
+    }
+    return map;
+  }, [
+    columns,
+    student,
+    plates,
+    plateMap,
+    settings,
+    studentEvaluations,
+    studentFolderRecords,
+  ]);
+
+  return (
+    <tr
+      onDragOver={onDragOverRow}
+      onDrop={() => onDropRow(realIdx)}
+      onDragEnd={onDragEndRow}
+      className={`group/row ${
+        isRowHighlighted
+          ? 'bg-blue-50/50'
+          : isRowDimmed
+          ? '[&_button]:opacity-40 [&_button]:grayscale-[40%] [&_input]:opacity-40'
+          : 'hover:bg-slate-50/80'
+      }`}
+    >
+      {/* Sticky Student Name Column */}
+      <td
+        onPointerDown={(e) => onHoldStart(e, student.id)}
+        onContextMenu={(e) => e.preventDefault()}
+        style={{
+          width: dims.studentW,
+          minWidth: dims.studentW,
+          maxWidth: dims.studentW,
+          WebkitUserSelect: 'none',
+          WebkitTouchCallout: 'none',
+          userSelect: 'none',
+        }}
+        className={`sticky left-0 z-10 h-[34px] select-none border-r-2 border-b border-slate-200 border-r-slate-300 px-1.5 py-0 ${
+          isRowHighlighted
+            ? 'bg-blue-100 text-blue-950 shadow-[inset_0_2px_0_0_#2563eb,inset_0_-2px_0_0_#2563eb,inset_2px_0_0_0_#2563eb,2px_0_6px_-2px_rgba(37,99,235,0.28)]'
+            : isRowDimmed
+            ? 'bg-slate-200/95 shadow-[2px_0_5px_-2px_rgba(15,23,42,0.06)]'
+            : 'bg-white group-hover/row:bg-slate-50 shadow-[2px_0_5px_-2px_rgba(15,23,42,0.08)]'
+        }`}
+      >
+        <div
+          className={`relative flex h-full items-center gap-1 ${
+            isRowDimmed ? 'opacity-45' : ''
+          }`}
+        >
+          <span
+            data-no-row-highlight="true"
+            draggable
+            onDragStart={(e) => onDragStartRow(e, realIdx)}
+            onDragEnd={onDragEndRow}
+            className="shrink-0 cursor-grab text-slate-300 hover:text-slate-500 active:cursor-grabbing"
+            title="Trascina per riordinare"
+          >
+            <GripVertical className="h-3 w-3" />
+          </span>
+          <span
+            className={`w-6 shrink-0 font-mono text-[10px] tabular-nums ${
+              isRowHighlighted
+                ? 'font-semibold text-blue-800'
+                : 'text-slate-400'
+            }`}
+            title={
+              student.supportNeeds && student.supportNeeds.length > 0
+                ? `Indicazioni: ${student.supportNeeds.join(', ')}`
+                : undefined
+            }
+          >
+            {visibleIdx + 1}.
+            {student.supportNeeds && student.supportNeeds.length > 0 && (
+              <span
+                aria-label={`Indicazioni: ${student.supportNeeds.join(', ')}`}
+                className="ml-0.5 font-sans text-[11px] font-bold text-amber-600"
+              >
+                *
+              </span>
+            )}
+          </span>
+          <span
+            className={`min-w-0 flex-1 truncate text-[12.5px] ${
+              isRowHighlighted
+                ? 'font-semibold text-blue-950'
+                : 'font-medium text-slate-900'
+            }`}
+            title={fullName}
+          >
+            {fullName}
+          </span>
+
+          <div
+            data-no-row-highlight="true"
+            className={`absolute top-1/2 right-0 z-20 -translate-y-1/2 items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-0.5 py-0.5 shadow-sm ${
+              isRowHighlighted
+                ? 'flex'
+                : 'hidden group-hover/row:flex group-focus-within/row:flex'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={realIdx === 0}
+              onClick={() => onReorderStudent(realIdx, realIdx - 1)}
+              title="Sposta su"
+              className="rounded p-1 text-slate-500 hover:bg-slate-200/80 hover:text-slate-800 disabled:opacity-30"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={realIdx === totalStudents - 1}
+              onClick={() => onReorderStudent(realIdx, realIdx + 1)}
+              title="Sposta giù"
+              className="rounded p-1 text-slate-500 hover:bg-slate-200/80 hover:text-slate-800 disabled:opacity-30"
+            >
+              <ArrowDown className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStudentStats(student)}
+              title="Statistiche"
+              aria-label={`Statistiche di ${fullName}`}
+              className="rounded p-1 text-slate-500 hover:bg-slate-200/80 hover:text-blue-700"
+            >
+              <BarChart3 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onEditStudent(student)}
+              title="Modifica studente"
+              className="rounded p-1 text-slate-500 hover:bg-slate-200/80 hover:text-blue-700"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteStudent(student)}
+              title="Elimina studente"
+              className="rounded p-1 text-slate-500 hover:bg-rose-100 hover:text-rose-700"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      </td>
+
+      {/* Plate & Cartellina Cells */}
+      {columns.map((col, colIdx) => {
+        if (col.kind === 'plate') {
+          const p = col.plate;
+          const cell = studentEvaluations?.[p.id] ?? EMPTY_EVALUATION;
+          const statusMeta = cell.status ? STATUS_META[cell.status] : null;
+
+          const nextCol = columns[colIdx + 1];
+          const endsGroup =
+            nextCol &&
+            (nextCol.kind === 'folder' ||
+              (nextCol.kind === 'plate' && nextCol.groupIdx !== col.groupIdx));
+
+          const isStatusSelected = activeStatusPlateId === p.id;
+          const isGradeSelected = activeGradePlateId === p.id;
+
+          const statusCellBg = statusMeta
+            ? cell.status === 'SI'
+              ? cell.wasNo
+                ? 'bg-lime-200/80 text-lime-950 hover:bg-lime-300/75'
+                : 'bg-emerald-100/85 text-emerald-950 hover:bg-emerald-200/70'
+              : cell.status === 'NO'
+              ? 'bg-rose-100/85 text-rose-950 hover:bg-rose-200/70'
+              : cell.status === 'ASS'
+              ? 'bg-yellow-100/90 text-yellow-950 hover:bg-yellow-200/70'
+              : 'bg-orange-100/85 text-orange-950 hover:bg-orange-200/70'
+            : isRowHighlighted
+            ? 'bg-blue-50/50 text-slate-300 hover:bg-blue-100/70'
+            : 'bg-white text-slate-300 hover:bg-slate-100';
+
+          return (
+            <FragmentPlateCells
+              key={`cell-${student.id}-${p.id}`}
+              studentId={student.id}
+              plateId={p.id}
+              stColW={dims.stColW}
+              gradeColW={dims.gradeColW}
+              endsGroup={Boolean(endsGroup)}
+              statusCellBg={statusCellBg}
+              isStatusSelected={isStatusSelected}
+              isGradeSelected={isGradeSelected}
+              isRowHighlighted={isRowHighlighted}
+              isRowDimmed={isRowDimmed}
+              cell={cell}
+              statusLabel={statusMeta ? statusMeta.label : 'Nessuno stato'}
+              studentName={fullName}
+              plateNumber={p.number}
+              onClickStatus={onClickStatus}
+              onClickGrade={onClickGrade}
+              onFocusGrade={onFocusGrade}
+              onBlurGrade={onBlurGrade}
+              onFocusStatus={onFocusStatus}
+            />
+          );
+        }
+
+        // Compact Cartellina 4 subcolumns
+        const f = col.folder;
+        const rec = studentFolderRecords?.[f.id] ?? EMPTY_FOLDER_RECORD;
+        const calc =
+          folderEvalMap.get(f.id) ??
+          calculateStudentFolderEvaluation(
+            student,
+            plates,
+            settings,
+            studentEvaluations,
+            rec,
+            f,
+            plateMap
+          );
+        const isDateSelected = activeDateFolderId === f.id;
+        const isFolderGradeSelected = activeFolderGradeFolderId === f.id;
+        const totalPenalty =
+          calc.penaltyNoTotal +
+          calc.penaltyMissingTotal +
+          calc.penaltyDelayTotal;
+        const folderDateMap = folderDateColorMaps.get(f.id);
+        const deliveryDateColor = folderDateMap
+          ? getDeliveryDateColor(rec.actualDeliveryDate, folderDateMap)
+          : null;
+
+        return (
+          <FragmentFolderCells
+            key={`fcell-${student.id}-${f.id}`}
+            studentId={student.id}
+            folder={f}
+            dims={dims}
+            actualDeliveryDate={rec.actualDeliveryDate}
+            deliveryDateColor={deliveryDateColor}
+            status={rec.status}
+            manualDelayDays={rec.manualDelayDays ?? 0}
+            initialAverage={calc.initialAverage}
+            totalPenalty={totalPenalty}
+            isPenaltyExempt={Boolean(calc.isPenaltyExempt)}
+            finalGrade={calc.finalGrade}
+            isManualOverride={Boolean(calc.isManualOverride)}
+            isConfirmed={calc.isConfirmed}
+            isDateSelected={isDateSelected}
+            isFolderGradeSelected={isFolderGradeSelected}
+            isRowHighlighted={isRowHighlighted}
+            isRowDimmed={isRowDimmed}
+            studentName={fullName}
+            folderTitle={f.title}
+            onClickDate={onClickDate}
+            onChangeDelayDays={onChangeDelayDays}
+            onClickFinalGrade={onClickFinalGrade}
+            onOpenDetail={onOpenDetail}
+          />
+        );
+      })}
+
+      <td
+        className={`h-[34px] w-[86px] min-w-[86px] border-r border-b border-slate-200 p-0 ${
+          isRowHighlighted
+            ? 'bg-blue-50/55 shadow-[inset_0_2px_0_0_#2563eb,inset_0_-2px_0_0_#2563eb,inset_-2px_0_0_0_#2563eb]'
+            : isRowDimmed
+            ? 'bg-slate-200/75'
+            : 'bg-slate-50/30'
+        }`}
+      />
+    </tr>
+  );
+});
+
 const FragmentPlateCells = memo(function FragmentPlateCells({
   studentId,
   plateId,
@@ -2266,10 +2441,11 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
       {/* STATO subcell */}
       <td
         style={{ width: stColW, minWidth: stColW, maxWidth: stColW }}
-        className={`h-[34px] border-r border-b border-slate-200 p-0 align-middle transition-colors duration-150 ${dimmedCellBg} ${rowHighlightShadow}`}
+        className={`h-[34px] border-r border-b border-slate-200 p-0 align-middle ${dimmedCellBg} ${rowHighlightShadow}`}
       >
         <button
           type="button"
+          data-grid-popover-trigger="true"
           data-status-cell={`${studentId}::${plateId}`}
           onFocus={onFocusStatus}
           onClick={(e) =>
@@ -2284,7 +2460,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
               ? ' * (consegnata dopo controllo: penalità ex-NO attiva)'
               : ''
           }`}
-          className={`relative flex h-full w-full items-center justify-center p-0 font-mono text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${statusCellBg} ${
+          className={`relative flex h-full w-full items-center justify-center p-0 font-mono text-[10px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${statusCellBg} ${
             isStatusSelected ? 'ring-2 ring-inset ring-blue-700' : ''
           }`}
         >
@@ -2303,7 +2479,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
       {/* VOTO subcell */}
       <td
         style={{ width: gradeColW, minWidth: gradeColW, maxWidth: gradeColW }}
-        className={`h-[34px] border-b border-slate-200 p-0 align-middle transition-colors duration-150 ${
+        className={`h-[34px] border-b border-slate-200 p-0 align-middle ${
           endsGroup
             ? 'border-r-2 border-r-slate-500'
             : 'border-r-2 border-r-slate-400'
@@ -2311,6 +2487,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
       >
         <button
           type="button"
+          data-grid-popover-trigger="true"
           data-grade-cell={`${studentId}::${plateId}`}
           onFocus={() => onFocusGrade(studentId, plateId)}
           onBlur={(e) => onBlurGrade(e.relatedTarget)}
@@ -2327,7 +2504,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
           title={`${studentName} · Tav. ${plateNumber} Voto: ${formatGradeLabel(
             cell.grade
           )}${cell.grade !== null ? ' (Canc per rimuovere)' : ''}`}
-          className={`flex h-full w-full items-center justify-center p-0 font-mono text-[13.5px] tabular-nums transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
+          className={`flex h-full w-full items-center justify-center p-0 font-mono text-[13.5px] tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
             cell.grade !== null
               ? `font-bold hover:brightness-95 ${isRowDimmed ? 'opacity-70' : ''}`
               : isRowHighlighted
@@ -2342,23 +2519,27 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
   );
 });
 
-function DelayDaysCellSelect({
+const DelayDaysCellSelect = memo(function DelayDaysCellSelect({
+  studentId,
+  folderId,
   value,
   disabled,
   studentName,
   folderTitle,
-  onCommit,
+  onChangeDelayDays,
 }: {
+  studentId: string;
+  folderId: string;
   value: number;
   disabled: boolean;
   studentName: string;
   folderTitle: string;
-  onCommit: (days: number) => void;
+  onChangeDelayDays: (studentId: string, folderId: string, days: number) => void;
 }) {
   const safeVal = Math.min(10, Math.max(0, Math.floor(value || 0)));
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center">
+    <div className="relative flex h-full w-full items-center justify-center overflow-hidden">
       <span
         aria-hidden="true"
         className={`pointer-events-none font-mono text-[11px] tabular-nums ${
@@ -2380,7 +2561,9 @@ function DelayDaysCellSelect({
                 safeVal === 1 ? 'giorno' : 'giorni'
               } di ritardo — clicca per modificare (0–10)`
         }
-        onChange={(e) => onCommit(Number(e.target.value))}
+        onChange={(e) =>
+          onChangeDelayDays(studentId, folderId, Number(e.target.value))
+        }
         className="absolute inset-0 h-full w-full cursor-pointer opacity-0 focus:outline-none disabled:cursor-not-allowed"
       >
         <option value={0}>0 giorni (consegna puntuale)</option>
@@ -2392,7 +2575,7 @@ function DelayDaysCellSelect({
       </select>
     </div>
   );
-}
+});
 
 const FragmentFolderCells = memo(function FragmentFolderCells({
   studentId,
@@ -2465,6 +2648,23 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
     ? deliveredGreenCellBg
     : normalCellBg;
 
+  const isFolderNotDelivered =
+    !hasDeliveredDate &&
+    (status === 'da_consegnare' || status === 'non_consegnata');
+  const finalGradeTdClass = hasDeliveredDate
+    ? deliveredGreenCellBg
+    : isFolderNotDelivered
+    ? isRowDimmed
+      ? 'bg-yellow-100/60'
+      : isRowHighlighted
+      ? 'bg-yellow-100'
+      : 'bg-yellow-100/90'
+    : isRowDimmed
+    ? 'bg-slate-200/80'
+    : isRowHighlighted
+    ? 'bg-blue-100'
+    : 'bg-blue-100/75';
+
   return (
     <>
       {/* 1. Data effettiva (GG-mmm) — colore pastello univoco per ciascuna data distinta */}
@@ -2484,12 +2684,13 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
         data-folder-delivered-date={hasDeliveredDate ? 'true' : 'false'}
         data-delivery-date-key={normalizedDateKey ?? ''}
         data-delivery-date-color={effectiveDateColor?.id ?? ''}
-        className={`h-[34px] border-r border-b border-l-2 border-slate-200 border-l-blue-300 border-r-blue-100 p-0 align-middle transition-colors duration-150 ${
+        className={`h-[34px] border-r border-b border-l-2 border-slate-200 border-l-blue-300 border-r-blue-100 p-0 align-middle ${
           effectiveDateColor ? '' : normalCellBg
         } ${rowHighlightShadow}`}
       >
         <button
           type="button"
+          data-grid-popover-trigger="true"
           onClick={(e) =>
             onClickDate(
               studentId,
@@ -2529,16 +2730,18 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
           maxWidth: dims.delayColW,
         }}
         data-folder-delivered-date={hasDeliveredDate ? 'true' : 'false'}
-        className={`h-[34px] border-r border-b border-slate-200 border-r-blue-100 p-0 align-middle transition-colors duration-150 focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600 ${
+        className={`h-[34px] border-r border-b border-slate-200 border-r-blue-100 p-0 align-middle focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-600 ${
           hasDeliveredDate ? 'hover:bg-emerald-100/60' : 'hover:bg-blue-50/60'
         } ${folderFieldsCellBg} ${rowHighlightShadow}`}
       >
         <DelayDaysCellSelect
+          studentId={studentId}
+          folderId={folder.id}
           value={manualDelayDays}
           disabled={isConfirmed}
           studentName={studentName}
           folderTitle={folderTitle}
-          onCommit={(days) => onChangeDelayDays(studentId, folder.id, days)}
+          onChangeDelayDays={onChangeDelayDays}
         />
       </td>
 
@@ -2550,7 +2753,7 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
           maxWidth: dims.avgColW,
         }}
         data-folder-delivered-date={hasDeliveredDate ? 'true' : 'false'}
-        className={`h-[34px] border-r border-b border-slate-200 border-r-blue-100 p-0 align-middle transition-colors duration-150 ${folderFieldsCellBg} ${rowHighlightShadow}`}
+        className={`h-[34px] border-r border-b border-slate-200 border-r-blue-100 p-0 align-middle ${folderFieldsCellBg} ${rowHighlightShadow}`}
       >
         <button
           type="button"
@@ -2593,71 +2796,51 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
         </button>
       </td>
 
-      {/* 4. Voto finale (sfondo verde tenue se consegnata con data, giallo se non consegnata, altrimenti azzurrino uniforme senza scala cromatica) */}
-      {(() => {
-        const isFolderNotDelivered =
-          !hasDeliveredDate &&
-          (status === 'da_consegnare' || status === 'non_consegnata');
-        const tdClass = hasDeliveredDate
-          ? deliveredGreenCellBg
-          : isFolderNotDelivered
-          ? isRowDimmed
-            ? 'bg-yellow-100/60'
-            : isRowHighlighted
-            ? 'bg-yellow-100'
-            : 'bg-yellow-100/90'
-          : isRowDimmed
-          ? 'bg-slate-200/80'
-          : isRowHighlighted
-          ? 'bg-blue-100'
-          : 'bg-blue-100/75';
-
-        return (
-          <td
-            style={{
-              width: dims.finalColW,
-              minWidth: dims.finalColW,
-              maxWidth: dims.finalColW,
-            }}
-            data-folder-not-delivered={isFolderNotDelivered ? 'true' : 'false'}
-            data-folder-delivered-date={hasDeliveredDate ? 'true' : 'false'}
-            className={`h-[34px] border-r-2 border-b border-slate-200 border-r-blue-300 p-0 align-middle transition-colors duration-150 ${tdClass} ${rowHighlightShadow}`}
-          >
-            <button
-              type="button"
-              onClick={(e) =>
-                onClickFinalGrade(
-                  studentId,
-                  folder.id,
-                  e.currentTarget.getBoundingClientRect()
-                )
-              }
-              title={
-                isManualOverride
-                  ? `${studentName} · ${folderTitle}: Voto finale (modifica manuale) — clicca per modificare o ripristinare calcolo automatico`
-                  : isFolderNotDelivered
-                  ? `${studentName} · ${folderTitle}: Cartellina non ancora consegnata — voto finale provvisorio dopo le penalità (clicca per modificare)`
-                  : `${studentName} · ${folderTitle}: Voto finale calcolato automaticamente dopo le penalità — clicca per modificare`
-              }
-              className={`relative flex h-full w-full items-center justify-center gap-[1px] px-0.5 py-0 font-mono text-[17px] font-extrabold leading-none tabular-nums transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-700 ${
-                hasDeliveredDate
-                  ? 'text-emerald-950 hover:bg-emerald-100/80'
-                  : isFolderNotDelivered
-                  ? 'text-slate-900 hover:bg-yellow-200/70'
-                  : 'text-blue-950 hover:bg-blue-200/70'
-              } ${isFolderGradeSelected ? 'ring-2 ring-inset ring-blue-700' : ''}`}
-            >
-              <span>{formatGradeLabel(finalGrade)}</span>
-              {isConfirmed && (
-                <Lock
-                  className="h-2.5 w-2.5 shrink-0 opacity-85"
-                  aria-label="Valutazione confermata"
-                />
-              )}
-            </button>
-          </td>
-        );
-      })()}
+      {/* 4. Voto finale */}
+      <td
+        style={{
+          width: dims.finalColW,
+          minWidth: dims.finalColW,
+          maxWidth: dims.finalColW,
+        }}
+        data-folder-not-delivered={isFolderNotDelivered ? 'true' : 'false'}
+        data-folder-delivered-date={hasDeliveredDate ? 'true' : 'false'}
+        className={`h-[34px] border-r-2 border-b border-slate-200 border-r-blue-300 p-0 align-middle ${finalGradeTdClass} ${rowHighlightShadow}`}
+      >
+        <button
+          type="button"
+          data-grid-popover-trigger="true"
+          onClick={(e) =>
+            onClickFinalGrade(
+              studentId,
+              folder.id,
+              e.currentTarget.getBoundingClientRect()
+            )
+          }
+          title={
+            isManualOverride
+              ? `${studentName} · ${folderTitle}: Voto finale (modifica manuale) — clicca per modificare o ripristinare calcolo automatico`
+              : isFolderNotDelivered
+              ? `${studentName} · ${folderTitle}: Cartellina non ancora consegnata — voto finale provvisorio dopo le penalità (clicca per modificare)`
+              : `${studentName} · ${folderTitle}: Voto finale calcolato automaticamente dopo le penalità — clicca per modificare`
+          }
+          className={`relative flex h-full w-full items-center justify-center gap-[1px] px-0.5 py-0 font-mono text-[17px] font-extrabold leading-none tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-700 ${
+            hasDeliveredDate
+              ? 'text-emerald-950 hover:bg-emerald-100/80'
+              : isFolderNotDelivered
+              ? 'text-slate-900 hover:bg-yellow-200/70'
+              : 'text-blue-950 hover:bg-blue-200/70'
+          } ${isFolderGradeSelected ? 'ring-2 ring-inset ring-blue-700' : ''}`}
+        >
+          <span>{formatGradeLabel(finalGrade)}</span>
+          {isConfirmed && (
+            <Lock
+              className="h-2.5 w-2.5 shrink-0 opacity-85"
+              aria-label="Valutazione confermata"
+            />
+          )}
+        </button>
+      </td>
     </>
   );
 });

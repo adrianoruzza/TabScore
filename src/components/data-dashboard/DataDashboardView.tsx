@@ -355,7 +355,7 @@ export function DataDashboardView({
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => handleYearFilterChange(opt.value)}
-                        className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
                           isActive
                             ? 'bg-white text-blue-800 shadow-xs font-semibold'
                             : 'text-slate-600 hover:text-slate-900'
