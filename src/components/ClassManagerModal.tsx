@@ -10,20 +10,25 @@ import {
   Plus,
   Trash2,
   Upload,
+  UserPlus,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type {
   ExternalPlateEntry,
   PlateImportMode,
   PlateImportResult,
 } from '../hooks/useGradebookStore';
-import type { ClassData } from '../types/gradebook';
+import type { ClassData, Student } from '../types/gradebook';
 import {
   CLASS_COLOR_PALETTE,
   getClassColorOption,
   pickNextDistinctClassColorId,
 } from '../utils/classColors';
+import {
+  buildStudentDedupeKey,
+  normalizeNameValue,
+} from '../utils/studentImport';
 import { PlateImportModal } from './PlateImportModal';
 import { StudentImportModal } from './StudentImportModal';
 
@@ -49,6 +54,10 @@ interface ClassManagerModalProps {
   ) => void;
   onReorderClasses: (fromIndex: number, toIndex: number) => void;
   onDeleteClass: (cls: ClassData) => void;
+  onAddStudent: (
+    classId: string,
+    input: { lastName: string; firstName: string }
+  ) => Student | null;
   onImportStudents: (
     classId: string,
     students: Array<{ lastName: string; firstName: string }>,
@@ -78,6 +87,7 @@ export function ClassManagerModal({
   onUpdateClass,
   onReorderClasses,
   onDeleteClass,
+  onAddStudent,
   onImportStudents,
   onImportPlatesFromClass,
   onImportPlatesFromFile,
@@ -120,7 +130,39 @@ export function ClassManagerModal({
   const [plateImportError, setPlateImportError] = useState('');
   const [plateImportSuccess, setPlateImportSuccess] = useState('');
 
+  // Quick-add student directly inside Edit Class view
+  const editSectionRef = useRef<HTMLFormElement>(null);
+  const quickLastNameRef = useRef<HTMLInputElement>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickLastName, setQuickLastName] = useState('');
+  const [quickFirstName, setQuickFirstName] = useState('');
+  const [quickAddError, setQuickAddError] = useState('');
+  const [quickAddNotice, setQuickAddNotice] = useState('');
+  const [lastAddedStudentId, setLastAddedStudentId] = useState<string | null>(null);
+
   const selectedClass = classes.find((c) => c.id === activeClassId) ?? null;
+  const editingClass = editingId
+    ? classes.find((c) => c.id === editingId) ?? null
+    : null;
+  const orderedEditingStudents = useMemo(
+    () =>
+      editingClass
+        ? [...editingClass.students].sort((a, b) => a.order - b.order)
+        : [],
+    [editingClass]
+  );
+  const quickDuplicateStudent = useMemo(() => {
+    if (!editingClass) return null;
+    const cleanLast = normalizeNameValue(quickLastName);
+    const cleanFirst = normalizeNameValue(quickFirstName);
+    if (!cleanLast && !cleanFirst) return null;
+    const key = buildStudentDedupeKey(cleanLast, cleanFirst);
+    return (
+      editingClass.students.find(
+        (s) => buildStudentDedupeKey(s.lastName, s.firstName) === key
+      ) ?? null
+    );
+  }, [editingClass, quickLastName, quickFirstName]);
   const classesWithPlates = classes.filter((c) => c.plates.length > 0);
   const createSourceClass =
     classesWithPlates.find((c) => c.id === createSourcePlatesClassId) ?? null;
@@ -159,6 +201,12 @@ export function ClassManagerModal({
     setCreateStudentsImportOpen(false);
     setDraggedClassIdx(null);
     setDropInsertionIdx(null);
+    setQuickAddOpen(false);
+    setQuickLastName('');
+    setQuickFirstName('');
+    setQuickAddError('');
+    setQuickAddNotice('');
+    setLastAddedStudentId(null);
     setError('');
   }, [open]);
 
@@ -178,6 +226,12 @@ export function ClassManagerModal({
       setPlateImportSuccess('');
       setDraggedClassIdx(null);
       setDropInsertionIdx(null);
+      setQuickAddOpen(false);
+      setQuickLastName('');
+      setQuickFirstName('');
+      setQuickAddError('');
+      setQuickAddNotice('');
+      setLastAddedStudentId(null);
     }
   }, [open]);
 
@@ -192,7 +246,14 @@ export function ClassManagerModal({
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (quickAddOpen) {
+          setQuickAddOpen(false);
+          setQuickAddError('');
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -202,6 +263,7 @@ export function ClassManagerModal({
     createStudentsImportOpen,
     createPlatesImportOpen,
     filePlateImportTargetId,
+    quickAddOpen,
     onClose,
   ]);
 
@@ -212,7 +274,19 @@ export function ClassManagerModal({
     setName(cls.name);
     setSchoolYear(cls.schoolYear);
     setColor(getClassColorOption(cls.color, idx).id);
+    setQuickAddOpen(false);
+    setQuickLastName('');
+    setQuickFirstName('');
+    setQuickAddError('');
+    setQuickAddNotice('');
+    setLastAddedStudentId(null);
     setError('');
+    window.setTimeout(() => {
+      editSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 0);
   };
 
   const resetForm = () => {
@@ -228,7 +302,47 @@ export function ClassManagerModal({
     setStagedStudents([]);
     setStagedStudentsFileName('');
     setCreateStudentsImportOpen(false);
+    setQuickAddOpen(false);
+    setQuickLastName('');
+    setQuickFirstName('');
+    setQuickAddError('');
+    setQuickAddNotice('');
+    setLastAddedStudentId(null);
     setError('');
+  };
+
+  const handleConfirmQuickAddStudent = () => {
+    if (!editingClass) return;
+    const cleanLast = normalizeNameValue(quickLastName);
+    const cleanFirst = normalizeNameValue(quickFirstName);
+    if (!cleanLast || !cleanFirst) {
+      setQuickAddError('Inserisci sia il cognome che il nome dello studente.');
+      return;
+    }
+    const created = onAddStudent(editingClass.id, {
+      lastName: cleanLast,
+      firstName: cleanFirst,
+    });
+    if (!created) {
+      setQuickAddError('Impossibile aggiungere lo studente. Riprova.');
+      return;
+    }
+    setLastAddedStudentId(created.id);
+    setQuickAddNotice(
+      `Studente "${created.lastName} ${created.firstName}" aggiunto alla classe "${editingClass.name}".`
+    );
+    setQuickLastName('');
+    setQuickFirstName('');
+    setQuickAddError('');
+    window.setTimeout(() => quickLastNameRef.current?.focus(), 0);
+  };
+
+  const handleQuickAddKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      handleConfirmQuickAddStudent();
+    }
   };
 
   const openPlateImportForClass = (targetCls: ClassData) => {
@@ -792,6 +906,7 @@ export function ClassManagerModal({
 
           {/* Create / Edit form */}
           <form
+            ref={editSectionRef}
             onSubmit={handleSubmit}
             className="space-y-4 border-t border-slate-200 pt-5"
           >
@@ -839,6 +954,175 @@ export function ClassManagerModal({
                 />
               </div>
             </div>
+
+            {/* Quick student addition directly inside Edit Class view */}
+            {editingClass && (
+              <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50/75 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800">
+                      Studenti della classe ({orderedEditingStudents.length})
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Aggiungi rapidamente un nuovo nominativo direttamente in &quot;{editingClass.name}&quot;.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOpen = !quickAddOpen;
+                      setQuickAddOpen(nextOpen);
+                      setQuickAddError('');
+                      if (nextOpen) {
+                        window.setTimeout(() => quickLastNameRef.current?.focus(), 0);
+                      }
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap"
+                  >
+                    <UserPlus className="h-3.5 w-3.5 text-blue-700" />
+                    + Aggiungi studente
+                  </button>
+                </div>
+
+                {quickAddOpen && (
+                  <div
+                    role="region"
+                    aria-label="Inserimento rapido studente"
+                    className="space-y-2.5 rounded-md border border-blue-200 bg-white p-3"
+                  >
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="quick-student-lastname"
+                          className="block text-[11px] font-medium text-slate-700"
+                        >
+                          Cognome *
+                        </label>
+                        <input
+                          id="quick-student-lastname"
+                          ref={quickLastNameRef}
+                          type="text"
+                          value={quickLastName}
+                          onChange={(e) => {
+                            setQuickLastName(e.target.value);
+                            setQuickAddError('');
+                          }}
+                          onKeyDown={handleQuickAddKeyDown}
+                          placeholder="es. Rossi"
+                          className="mt-1 h-9 w-full rounded-md border border-slate-300 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quick-student-firstname"
+                          className="block text-[11px] font-medium text-slate-700"
+                        >
+                          Nome *
+                        </label>
+                        <input
+                          id="quick-student-firstname"
+                          type="text"
+                          value={quickFirstName}
+                          onChange={(e) => {
+                            setQuickFirstName(e.target.value);
+                            setQuickAddError('');
+                          }}
+                          onKeyDown={handleQuickAddKeyDown}
+                          placeholder="es. Marco"
+                          className="mt-1 h-9 w-full rounded-md border border-slate-300 px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {quickDuplicateStudent && (
+                      <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-950">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                        <span>
+                          Attenzione: nella classe è già presente{' '}
+                          <span className="font-semibold">
+                            {quickDuplicateStudent.lastName} {quickDuplicateStudent.firstName}
+                          </span>
+                          . Se si tratta di un caso di omonimia puoi comunque confermare l&apos;inserimento.
+                        </span>
+                      </div>
+                    )}
+
+                    {quickAddError && (
+                      <p className="text-[11px] font-medium text-rose-600">
+                        {quickAddError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickAddOpen(false);
+                          setQuickLastName('');
+                          setQuickFirstName('');
+                          setQuickAddError('');
+                        }}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Chiudi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmQuickAddStudent}
+                        className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {quickDuplicateStudent
+                          ? 'Aggiungi comunque'
+                          : 'Conferma inserimento'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {quickAddNotice && (
+                  <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    <span>{quickAddNotice}</span>
+                  </div>
+                )}
+
+                {orderedEditingStudents.length > 0 ? (
+                  <div className="max-h-36 overflow-y-auto rounded-md border border-slate-200 bg-white">
+                    <ul className="divide-y divide-slate-100 text-xs">
+                      {orderedEditingStudents.map((stu, idx) => {
+                        const isJustAdded = stu.id === lastAddedStudentId;
+                        return (
+                          <li
+                            key={stu.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-1.5 ${
+                              isJustAdded ? 'bg-emerald-50/80' : ''
+                            }`}
+                          >
+                            <span className="min-w-0 truncate text-slate-800">
+                              <span className="mr-2 font-mono text-[11px] text-slate-400">
+                                {idx + 1}.
+                              </span>
+                              <span className="font-medium">{stu.lastName}</span>{' '}
+                              {stu.firstName}
+                            </span>
+                            {isJustAdded && (
+                              <span className="shrink-0 text-[10.5px] font-semibold text-emerald-700">
+                                Nuovo
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    Nessuno studente presente in questa classe.
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Optional student import from Excel on class creation */}
             {!editingId && (

@@ -315,7 +315,7 @@ export function StudentModal({
                     </button>
                   </div>
                   <p className="text-[11px] leading-relaxed text-slate-500">
-                    Anagrafica, indicazioni (DSA/BES/H) e storico delle valutazioni restano preservati senza sovrascritture.
+                    Verranno trasferiti voti delle tavole, stati di consegna, date, ritardi, penalità, annotazioni, medie, voti finali delle cartelline e indicazioni DSA/BES/H sulle tavole corrispondenti. Eventuali incompatibilità verranno segnalate prima della conferma.
                   </p>
                 </>
               )}
@@ -325,9 +325,9 @@ export function StudentModal({
           {student?.transferHistory && student.transferHistory.length > 0 && (
             <details className="rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
               <summary className="cursor-pointer font-medium text-slate-700">
-                Storico classi precedenti ({student.transferHistory.length})
+                Storico trasferimenti ({student.transferHistory.length})
               </summary>
-              <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
+              <div className="mt-2 space-y-2.5 border-t border-slate-200 pt-2">
                 {student.transferHistory.map((tr) => (
                   <div key={tr.id} className="space-y-1 text-[11px] text-slate-600">
                     <div className="font-semibold text-slate-800">
@@ -336,8 +336,17 @@ export function StudentModal({
                     {tr.plates.length > 0 ? (
                       <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10.5px]">
                         {tr.plates.map((p) => (
-                          <span key={p.plateId}>
+                          <span
+                            key={p.plateId}
+                            title={p.incompatibilityReason || p.plateTitle}
+                            className={
+                              p.transferredToPlateId === null
+                                ? 'text-amber-800'
+                                : undefined
+                            }
+                          >
                             T{p.plateNumber}: {p.status ?? '—'} / {formatGradeLabel(p.grade)}
+                            {p.transferredToPlateId === null ? ' (solo storico)' : ''}
                           </span>
                         ))}
                       </div>
@@ -347,8 +356,17 @@ export function StudentModal({
                     {tr.folders.length > 0 && (
                       <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10.5px] text-blue-900">
                         {tr.folders.map((f) => (
-                          <span key={f.folderId}>
+                          <span
+                            key={f.folderId}
+                            title={f.incompatibilityReason || f.notes || f.folderTitle}
+                            className={
+                              f.transferredToFolderId === null
+                                ? 'text-amber-800'
+                                : undefined
+                            }
+                          >
                             {f.folderTitle}: {formatGradeLabel(f.finalGrade)}
+                            {f.transferredToFolderId === null ? ' (solo storico)' : ''}
                           </span>
                         ))}
                       </div>

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  ArchivedStudentHistory,
   AuditCategory,
   AuditLogEntry,
   ClassData,
@@ -16,10 +15,8 @@ import type {
   SingleClassArchive,
   Student,
   StudentSupportTag,
-  StudentTransferRecord,
 } from '../types/gradebook';
 import {
-  calculateFolderEvaluation,
   computeLiveFolderEvaluation,
   EMPTY_EVALUATION,
   EMPTY_FOLDER_RECORD,
@@ -58,6 +55,11 @@ import {
   normalizeClassData,
   sortAndNormalizeClasses,
 } from '../utils/storage';
+import {
+  applyStudentTransfer,
+  insertStudentRespectingOrder,
+  type StudentTransferResult,
+} from '../utils/studentTransfer';
 import { loadUiSession, updateUiSession } from '../utils/uiSessionState';
 
 function makeLog(
@@ -1646,34 +1648,48 @@ export function useGradebookStore() {
         supportNeeds?: StudentSupportTag[];
         exemptFromPenalties?: boolean;
       }
-    ) => {
+    ): Student | null => {
       const normalizedTags: StudentSupportTag[] = (['DSA', 'BES', 'H'] as const).filter(
         (tag) => input.supportNeeds?.includes(tag)
       );
       const effectiveExempt =
         normalizedTags.length > 0 && Boolean(input.exemptFromPenalties);
+      const cleanLast = normalizeNameValue(input.lastName);
+      const cleanFirst = normalizeNameValue(input.firstName);
+      if (!cleanLast && !cleanFirst) return null;
+
+      let createdStudent: Student | null = null;
       commit((prev) => {
         const target = prev.classes.find((c) => c.id === classId);
         if (!target) return prev;
-        const maxOrder = target.students.reduce(
-          (max, s) => Math.max(max, s.order),
-          -1
-        );
+        const usedIds = new Set<string>();
+        for (const cls of prev.classes) {
+          for (const s of cls.students) {
+            usedIds.add(s.id);
+          }
+        }
+        let studentId = createId('stu');
+        while (usedIds.has(studentId)) {
+          studentId = createId('stu');
+        }
         const student: Student = {
-          id: createId('stu'),
-          lastName: input.lastName.trim(),
-          firstName: input.firstName.trim(),
-          order: maxOrder + 1,
+          id: studentId,
+          lastName: cleanLast,
+          firstName: cleanFirst,
+          order: target.students.length,
           ...(normalizedTags.length > 0 ? { supportNeeds: normalizedTags } : {}),
           ...(effectiveExempt ? { exemptFromPenalties: true } : {}),
         };
+        const nextStudents = insertStudentRespectingOrder(target.students, student);
+        createdStudent =
+          nextStudents.find((s) => s.id === student.id) ?? student;
         return {
           ...prev,
           classes: prev.classes.map((c) =>
             c.id === classId
               ? {
                   ...c,
-                  students: [...c.students, student],
+                  students: nextStudents,
                   updatedAt: new Date().toISOString(),
                 }
               : c
@@ -1696,6 +1712,7 @@ export function useGradebookStore() {
           ],
         };
       });
+      return createdStudent;
     },
     [commit]
   );
@@ -1965,158 +1982,36 @@ export function useGradebookStore() {
         supportNeeds?: StudentSupportTag[];
         exemptFromPenalties?: boolean;
       }
-    ) => {
-      if (sourceClassId === targetClassId) return;
-      commit((prev) => {
-        const sourceClass = prev.classes.find((c) => c.id === sourceClassId);
-        const targetClass = prev.classes.find((c) => c.id === targetClassId);
-        const stu = sourceClass?.students.find((s) => s.id === studentId);
-        if (!sourceClass || !targetClass || !stu) return prev;
-
-        const nextLast = (
-          latestIdentity ? latestIdentity.lastName : stu.lastName
-        ).trim();
-        const nextFirst = (
-          latestIdentity ? latestIdentity.firstName : stu.firstName
-        ).trim();
-        const rawTags = latestIdentity
-          ? latestIdentity.supportNeeds
-          : stu.supportNeeds;
-        const normalizedTags: StudentSupportTag[] = (
-          ['DSA', 'BES', 'H'] as const
-        ).filter((tag) => rawTags?.includes(tag));
-        const rawExempt =
-          latestIdentity && latestIdentity.exemptFromPenalties !== undefined
-            ? latestIdentity.exemptFromPenalties
-            : stu.exemptFromPenalties;
-        const effectiveExempt = normalizedTags.length > 0 && Boolean(rawExempt);
-
-        const now = new Date().toISOString();
-        const sourceEvaluations = sourceClass.evaluations[studentId] ?? {};
-        const sourceFolderRecords = sourceClass.folderRecords[studentId] ?? {};
-
-        const plateSnapshots = sortPlates(sourceClass.plates)
-          .map((p) => {
-            const cell = sourceEvaluations[p.id];
-            if (!cell) return null;
-            if (cell.status === null && cell.grade === null && !cell.wasNo) {
-              return null;
-            }
-            return {
-              plateId: p.id,
-              plateNumber: p.number,
-              plateTitle: p.title,
-              status: cell.status,
-              grade: cell.grade,
-              wasNo: cell.wasNo,
-            };
-          })
-          .filter((item): item is NonNullable<typeof item> => item !== null);
-
-        const folderSnapshots = sourceClass.folders
-          .map((f) => {
-            const rec = sourceFolderRecords[f.id];
-            const calc = calculateFolderEvaluation(sourceClass, studentId, f);
-            if (!rec && calc.finalGrade === null && calc.gradedCount === 0) {
-              return null;
-            }
-            return {
-              folderId: f.id,
-              folderTitle: f.title,
-              status: rec?.status ?? EMPTY_FOLDER_RECORD.status,
-              actualDeliveryDate: rec?.actualDeliveryDate ?? '',
-              manualDelayDays: calc.chargeableDelayDays,
-              finalGrade: calc.finalGrade,
-              isConfirmed: calc.isConfirmed,
-            };
-          })
-          .filter((item): item is NonNullable<typeof item> => item !== null);
-
-        const transferRecord: StudentTransferRecord = {
-          id: createId('trf'),
-          fromClassId: sourceClass.id,
-          fromClassName: sourceClass.name,
-          toClassId: targetClass.id,
-          toClassName: targetClass.name,
-          movedAt: now,
-          plates: plateSnapshots,
-          folders: folderSnapshots,
-        };
-
-        const archivedEntry: ArchivedStudentHistory = {
-          studentId: stu.id,
-          lastName: nextLast,
-          firstName: nextFirst,
-          ...(normalizedTags.length > 0 ? { supportNeeds: normalizedTags } : {}),
-          ...(effectiveExempt ? { exemptFromPenalties: true } : {}),
-          movedAt: now,
-          toClassId: targetClass.id,
-          toClassName: targetClass.name,
-          evaluations: { ...sourceEvaluations },
-          folderRecords: { ...sourceFolderRecords },
-        };
-
-        const reindexedSourceStudents = sourceClass.students
-          .filter((s) => s.id !== studentId)
-          .sort((a, b) => a.order - b.order)
-          .map((s, idx) => ({ ...s, order: idx }));
-
-        const hasTargetIdCollision = targetClass.students.some(
-          (s) => s.id === stu.id
-        );
-        const targetStudentId = hasTargetIdCollision ? createId('stu') : stu.id;
-        const targetMaxOrder = targetClass.students.reduce(
-          (max, s) => Math.max(max, s.order),
-          -1
-        );
-
-        const movedStudent: Student = {
-          id: targetStudentId,
-          lastName: nextLast,
-          firstName: nextFirst,
-          order: targetMaxOrder + 1,
-          ...(normalizedTags.length > 0 ? { supportNeeds: normalizedTags } : {}),
-          ...(effectiveExempt ? { exemptFromPenalties: true } : {}),
-          transferHistory: [...(stu.transferHistory ?? []), transferRecord],
-        };
-
-        const fullName = `${nextLast} ${nextFirst}`.trim();
-
+    ): StudentTransferResult => {
+      if (sourceClassId === targetClassId) {
         return {
-          ...prev,
-          classes: prev.classes.map((c) => {
-            if (c.id === sourceClassId) {
-              return {
-                ...c,
-                students: reindexedSourceStudents,
-                archivedStudentHistories: [
-                  ...(c.archivedStudentHistories ?? []),
-                  archivedEntry,
-                ],
-                updatedAt: now,
-              };
-            }
-            if (c.id === targetClassId) {
-              return {
-                ...c,
-                students: [...c.students, movedStudent],
-                updatedAt: now,
-              };
-            }
-            return c;
-          }),
-          auditLog: [
-            makeLog(
-              targetClass.id,
-              targetClass.name,
-              'studente',
-              'Spostamento studente',
-              `Trasferito "${fullName}" da "${sourceClass.name}" a "${targetClass.name}" (${plateSnapshots.length} valutazioni tavole e ${folderSnapshots.length} cartelline conservate nello storico).`
-            ),
-            ...prev.auditLog,
-          ],
+          ok: false,
+          error: 'La classe di origine e quella di destinazione coincidono.',
+          transferredPlatesCount: 0,
+          unmatchedPlatesCount: 0,
+          transferredFoldersCount: 0,
+          unmatchedFoldersCount: 0,
         };
+      }
+      let transferResult: StudentTransferResult = {
+        ok: false,
+        error: 'Trasferimento non eseguito.',
+        transferredPlatesCount: 0,
+        unmatchedPlatesCount: 0,
+        transferredFoldersCount: 0,
+        unmatchedFoldersCount: 0,
+      };
+      commit((prev) => {
+        const { nextState, result } = applyStudentTransfer(prev, {
+          sourceClassId,
+          studentId,
+          targetClassId,
+          latestIdentity,
+        });
+        transferResult = result;
+        return result.ok ? nextState : prev;
       });
+      return transferResult;
     },
     [commit]
   );

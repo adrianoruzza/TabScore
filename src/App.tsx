@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ReactNode,
 } from 'react';
 import { ArchiveModal } from './components/ArchiveModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
@@ -58,6 +59,7 @@ import {
   saveQuickFloppyBackup,
   type FolderLatestBackupLoadResult,
 } from './utils/localBackup';
+import { analyzeStudentTransfer } from './utils/studentTransfer';
 import {
   flushUiSessionNow,
   loadUiSession,
@@ -814,13 +816,38 @@ export default function App() {
     if (confirmTarget.kind === 'class') {
       store.deleteClass(confirmTarget.cls.id);
     } else if (confirmTarget.kind === 'move_student') {
-      store.moveStudentToClass(
+      const transferRes = store.moveStudentToClass(
         confirmTarget.sourceClass.id,
         confirmTarget.student.id,
         confirmTarget.targetClass.id,
         confirmTarget.draftData
       );
-      setStudentModal({ open: false, student: null });
+      if (transferRes.ok) {
+        setStudentModal({ open: false, student: null });
+        const studentName =
+          `${confirmTarget.draftData.lastName} ${confirmTarget.draftData.firstName}`.trim();
+        const extraUnmatched =
+          transferRes.unmatchedPlatesCount > 0 ||
+          transferRes.unmatchedFoldersCount > 0
+            ? ` · ${transferRes.unmatchedPlatesCount} tavole e ${transferRes.unmatchedFoldersCount} cartelline non compatibili conservate nello storico`
+            : '';
+        showBackupToast(
+          {
+            kind: 'success',
+            title: `Studente "${studentName}" trasferito in "${confirmTarget.targetClass.name}"`,
+            detail: `Trasferiti ${transferRes.transferredPlatesCount} valutazioni tavole e ${transferRes.transferredFoldersCount} cartelline${extraUnmatched}.`,
+          },
+          6000
+        );
+      } else {
+        showBackupToast({
+          kind: 'error',
+          title: 'Trasferimento studente non completato',
+          detail:
+            transferRes.error ??
+            'Impossibile completare il trasferimento dello studente. I dati originali non sono stati modificati.',
+        });
+      }
     } else if (activeClass) {
       if (confirmTarget.kind === 'student') {
         store.deleteStudent(activeClass.id, confirmTarget.student.id);
@@ -841,8 +868,10 @@ export default function App() {
   const confirmCopy: {
     title: string;
     description: string;
+    details?: ReactNode;
     confirmLabel: string;
     destructive: boolean;
+    confirmDisabled?: boolean;
   } = (() => {
     if (!confirmTarget) {
       return {
@@ -869,13 +898,142 @@ export default function App() {
           destructive: true,
         };
       case 'move_student': {
+        const analysis = analyzeStudentTransfer(
+          confirmTarget.sourceClass,
+          confirmTarget.student.id,
+          confirmTarget.targetClass,
+          confirmTarget.draftData
+        );
         const studentName =
-          `${confirmTarget.draftData.lastName} ${confirmTarget.draftData.firstName}`.trim();
+          `${analysis.resolvedIdentity.lastName} ${analysis.resolvedIdentity.firstName}`.trim();
+        const renumberedMatches = analysis.matchedPlates.filter(
+          (m) => m.matchType === 'title_only' && m.sourcePlate.number !== m.targetPlate.number
+        );
+        const settingsAffectedFolders = analysis.matchedFolders.filter(
+          (f) => f.affectedByTargetSettings
+        );
+        const hasSupportProfile = analysis.resolvedIdentity.supportNeeds.length > 0;
+
+        const detailsNode = (
+          <div className="space-y-3 text-xs">
+            {!analysis.canTransfer && analysis.blockingReason && (
+              <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-rose-900">
+                <div className="font-semibold">Trasferimento bloccato</div>
+                <p className="mt-0.5 leading-snug">{analysis.blockingReason}</p>
+              </div>
+            )}
+
+            {analysis.canTransfer && (
+              <div className="rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-slate-800">
+                <div className="font-semibold text-blue-950">
+                  Dati che verranno trasferiti in &quot;{analysis.targetClassName}&quot;
+                </div>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11.5px] leading-snug text-slate-700">
+                  <li>
+                    Profilo studente
+                    {hasSupportProfile
+                      ? ` (${analysis.resolvedIdentity.supportNeeds.join(', ')}${
+                          analysis.resolvedIdentity.exemptFromPenalties
+                            ? ', esente penalità'
+                            : ''
+                        })`
+                      : ''}
+                    .
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900">
+                      {analysis.matchedPlates.length}
+                    </span>{' '}
+                    {analysis.matchedPlates.length === 1
+                      ? 'valutazione tavola corrispondente'
+                      : 'valutazioni tavole corrispondenti'}{' '}
+                    (voti, stati di consegna SI/NO/WIP/ASS e storico ex-NO).
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900">
+                      {analysis.matchedFolders.length}
+                    </span>{' '}
+                    {analysis.matchedFolders.length === 1
+                      ? 'cartellina corrispondente'
+                      : 'cartelline corrispondenti'}{' '}
+                    (stato consegna, date, ritardi, penalità, annotazioni, medie e voti finali).
+                  </li>
+                </ul>
+                {renumberedMatches.length > 0 && (
+                  <p className="mt-1.5 text-[11px] text-blue-900">
+                    Corrispondenza per titolo con numerazione diversa:{' '}
+                    {renumberedMatches
+                      .map(
+                        (m) =>
+                          `T${m.sourcePlate.number} → T${m.targetPlate.number} ("${m.targetPlate.title}")`
+                      )
+                      .join('; ')}
+                    .
+                  </p>
+                )}
+              </div>
+            )}
+
+            {analysis.canTransfer &&
+              (analysis.unmatchedPlates.length > 0 ||
+                analysis.unmatchedFolders.length > 0) && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-950">
+                  <div className="font-semibold">
+                    Incompatibilità rilevate nella struttura della classe di destinazione
+                  </div>
+                  <p className="mt-1 text-[11.5px] leading-snug text-amber-900">
+                    I seguenti dati non verranno associati a tavole o cartelline errate e resteranno comunque conservati integralmente nello storico dello studente e della classe di origine:
+                  </p>
+                  <ul className="mt-1.5 max-h-32 list-disc space-y-1 overflow-y-auto pl-4 text-[11px] leading-snug text-amber-950">
+                    {analysis.unmatchedPlates.map((up) => (
+                      <li key={up.sourcePlate.id}>
+                        <span className="font-semibold">
+                          Tavola {up.sourcePlate.number} (&quot;{up.sourcePlate.title}&quot;):
+                        </span>{' '}
+                        {up.reason}
+                      </li>
+                    ))}
+                    {analysis.unmatchedFolders.map((uf) => (
+                      <li key={uf.sourceFolder.id}>
+                        <span className="font-semibold">
+                          Cartellina &quot;{uf.sourceFolder.title}&quot;:
+                        </span>{' '}
+                        {uf.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+            {analysis.canTransfer && settingsAffectedFolders.length > 0 && (
+              <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] leading-snug text-amber-900">
+                <span className="font-semibold">Nota impostazioni classe:</span>{' '}
+                &quot;{analysis.targetClassName}&quot; utilizza regole di penalità o arrotondamento diverse per{' '}
+                {settingsAffectedFolders.length === 1
+                  ? '1 cartellina non ancora confermata'
+                  : `${settingsAffectedFolders.length} cartelline non ancora confermate`}
+                . Le impostazioni delle classi non verranno alterate; le cartelline già confermate mantengono il voto finale bloccato.
+              </div>
+            )}
+
+            {analysis.canTransfer && analysis.hasHomonymInTarget && (
+              <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] leading-snug text-amber-900">
+                <span className="font-semibold">Omonimia rilevata:</span> in &quot;
+                {analysis.targetClassName}&quot; è già presente uno studente con lo stesso cognome e nome. Il trasferimento manterrà comunque profili distinti.
+              </div>
+            )}
+          </div>
+        );
+
         return {
-          title: `Spostare "${studentName}" in "${confirmTarget.targetClass.name}"?`,
-          description: `Lo studente verrà trasferito da "${confirmTarget.sourceClass.name}" a "${confirmTarget.targetClass.name}". Dati anagrafici, indicazioni (DSA/BES/H) e storico delle valutazioni nella classe di provenienza resteranno conservati senza alcuna perdita.`,
-          confirmLabel: 'Conferma spostamento',
+          title: `Trasferire "${studentName}" in "${confirmTarget.targetClass.name}"?`,
+          description: `Verranno trasferiti profilo anagrafico, indicazioni didattiche, voti, consegne e dati associati da "${confirmTarget.sourceClass.name}" a "${confirmTarget.targetClass.name}". I dati originali non verranno rimossi fino a verifica completata.`,
+          details: detailsNode,
+          confirmLabel: analysis.hasIncompatibilities
+            ? 'Trasferisci dati compatibili'
+            : 'Conferma trasferimento completo',
           destructive: false,
+          confirmDisabled: !analysis.canTransfer,
         };
       }
       case 'plate': {
@@ -1515,6 +1673,7 @@ export default function App() {
         onUpdateClass={store.updateClass}
         onReorderClasses={store.reorderClasses}
         onDeleteClass={(cls) => setConfirmTarget({ kind: 'class', cls })}
+        onAddStudent={(classId, data) => store.addStudent(classId, data)}
         onImportStudents={store.importStudents}
         onImportPlatesFromClass={store.importPlatesFromClass}
         onImportPlatesFromFile={store.importPlatesFromFile}
@@ -1736,8 +1895,10 @@ export default function App() {
         open={Boolean(confirmTarget)}
         title={confirmCopy.title}
         description={confirmCopy.description}
+        details={confirmCopy.details}
         confirmLabel={confirmCopy.confirmLabel}
         destructive={confirmCopy.destructive}
+        confirmDisabled={confirmCopy.confirmDisabled}
         onConfirm={handleConfirmAction}
         onCancel={() => setConfirmTarget(null)}
       />

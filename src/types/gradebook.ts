@@ -26,6 +26,8 @@ export interface StudentTransferPlateSnapshot {
   status: PlateStatus | null;
   grade: number | null;
   wasNo: boolean;
+  transferredToPlateId?: string | null;
+  incompatibilityReason?: string;
 }
 
 export interface StudentTransferFolderSnapshot {
@@ -34,8 +36,14 @@ export interface StudentTransferFolderSnapshot {
   status: FolderDeliveryStatus;
   actualDeliveryDate: string;
   manualDelayDays: number;
+  rawDelayDays?: number;
+  initialAverage?: number | null;
+  penaltyTotal?: number;
   finalGrade: number | null;
   isConfirmed: boolean;
+  notes?: string;
+  transferredToFolderId?: string | null;
+  incompatibilityReason?: string;
 }
 
 export interface StudentTransferRecord {
