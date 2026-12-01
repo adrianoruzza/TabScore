@@ -212,6 +212,11 @@ export type FolderLatestBackupLoadResult =
       status: 'cancelled';
     }
   | {
+      status: 'permission_denied';
+      folderName: string;
+      error: string;
+    }
+  | {
       status: 'security_blocked';
       error: string;
     }
@@ -1484,58 +1489,11 @@ export async function resolveLatestBackupFromEntries(
   };
 }
 
-/**
- * Prompts the user to select a local folder (read-only) via File System Access
- * API, then automatically identifies, validates, and returns the most recent
- * TabScore backup inside it without asking the user to pick an individual file.
- */
-export async function pickAndLoadLatestBackupFromFolder(): Promise<FolderLatestBackupLoadResult> {
-  if (!isDirectoryPickerSupported()) {
-    return {
-      status: 'error',
-      error:
-        'Questo browser non supporta la selezione diretta della cartella tramite File System Access API.',
-    };
-  }
-
-  const savedDir = await getSavedBackupDirectoryHandle();
-
-  let dirHandle: FileSystemDirectoryHandle;
+async function scanDirectoryHandleForLatestBackup(
+  dirHandle: FileSystemDirectoryHandle,
+  folderName: string
+): Promise<FolderLatestBackupLoadResult> {
   try {
-    const picker = (window as FileSystemWindow).showDirectoryPicker!;
-    dirHandle = await picker({
-      id: 'tabscore-load-backup-folder',
-      mode: 'read',
-      startIn: savedDir?.handle ?? 'documents',
-    });
-  } catch (err) {
-    if (isUserAbortError(err)) {
-      return { status: 'cancelled' };
-    }
-    if (isSecurityContextError(err)) {
-      return {
-        status: 'security_blocked',
-        error:
-          'Il browser blocca l’accesso diretto alla cartella in questo riquadro.',
-      };
-    }
-    return {
-      status: 'error',
-      error: `Impossibile aprire la cartella selezionata (${describeFsError(err)}).`,
-    };
-  }
-
-  const folderName = dirHandle.name || 'Cartella backup';
-
-  try {
-    const granted = await ensureDirectoryReadPermission(dirHandle, true);
-    if (!granted) {
-      return {
-        status: 'error',
-        error: `Permesso di lettura negato per la cartella "${folderName}".`,
-      };
-    }
-
     const ext = dirHandle as ExtendedDirectoryHandle;
     const iterator =
       typeof ext.values === 'function'
@@ -1615,6 +1573,165 @@ export async function pickAndLoadLatestBackupFromFolder(): Promise<FolderLatestB
       error: `Errore durante la lettura della cartella "${folderName}": ${describeFsError(err)}.`,
     };
   }
+}
+
+/**
+ * Prompts the user to select a local folder (read-only) via File System Access
+ * API, remembers it in IndexedDB when requested, then automatically identifies,
+ * validates, and returns the most recent TabScore backup inside it without
+ * asking the user to pick an individual file.
+ */
+export async function pickAndLoadLatestBackupFromFolder(options?: {
+  rememberFolder?: boolean;
+}): Promise<FolderLatestBackupLoadResult> {
+  if (!isDirectoryPickerSupported()) {
+    return {
+      status: 'error',
+      error:
+        'Questo browser non supporta la selezione diretta della cartella tramite File System Access API.',
+    };
+  }
+
+  const savedDir = await getSavedBackupDirectoryHandle();
+
+  let dirHandle: FileSystemDirectoryHandle;
+  try {
+    const picker = (window as FileSystemWindow).showDirectoryPicker!;
+    dirHandle = await picker({
+      id: 'tabscore-local-backup-folder',
+      mode: 'read',
+      startIn: savedDir?.handle ?? 'documents',
+    });
+  } catch (err) {
+    if (isUserAbortError(err)) {
+      return { status: 'cancelled' };
+    }
+    if (isSecurityContextError(err)) {
+      return {
+        status: 'security_blocked',
+        error:
+          'Il browser blocca l’accesso diretto alla cartella in questo riquadro.',
+      };
+    }
+    return {
+      status: 'error',
+      error: `Impossibile aprire la cartella selezionata (${describeFsError(err)}).`,
+    };
+  }
+
+  const folderName = dirHandle.name || 'Cartella backup';
+
+  try {
+    const granted = await ensureDirectoryReadPermission(dirHandle, true);
+    if (!granted) {
+      return {
+        status: 'permission_denied',
+        folderName,
+        error: `Permesso di lettura negato per la cartella "${folderName}".`,
+      };
+    }
+  } catch (err) {
+    if (isUserAbortError(err)) {
+      return { status: 'cancelled' };
+    }
+    if (isSecurityContextError(err)) {
+      return {
+        status: 'security_blocked',
+        error:
+          'Accesso alla cartella bloccato dal contesto di sicurezza del browser.',
+      };
+    }
+    return {
+      status: 'error',
+      error: `Impossibile verificare i permessi per la cartella "${folderName}" (${describeFsError(err)}).`,
+    };
+  }
+
+  if (options?.rememberFolder !== false) {
+    let sameAsExisting = false;
+    if (savedDir?.handle && typeof savedDir.handle.isSameEntry === 'function') {
+      try {
+        sameAsExisting = await savedDir.handle.isSameEntry(dirHandle);
+      } catch {
+        sameAsExisting = false;
+      }
+    }
+    if (!sameAsExisting) {
+      void saveBackupDirectoryHandle(dirHandle);
+    }
+  }
+
+  return scanDirectoryHandleForLatestBackup(dirHandle, folderName);
+}
+
+/**
+ * Unified automatic folder loader:
+ * - If a backup folder was previously selected and remembered in IndexedDB (and
+ *   `forceReselect` is not set), checks/requests real browser read permission
+ *   and immediately scans it for the newest valid backup.
+ * - If no folder is remembered yet (or the saved folder no longer exists, or
+ *   `forceReselect` is true), opens the OS directory picker, remembers the
+ *   chosen folder, and automatically scans & validates the newest backup.
+ */
+export async function loadLatestBackupFromSavedOrPickedFolder(options?: {
+  forceReselect?: boolean;
+  rememberFolder?: boolean;
+}): Promise<FolderLatestBackupLoadResult> {
+  if (!isDirectoryPickerSupported()) {
+    return {
+      status: 'error',
+      error:
+        'Questo browser non supporta la selezione diretta della cartella tramite File System Access API.',
+    };
+  }
+
+  if (!options?.forceReselect) {
+    const savedDir = await getSavedBackupDirectoryHandle();
+    if (savedDir) {
+      try {
+        const granted = await ensureDirectoryReadPermission(
+          savedDir.handle,
+          true
+        );
+        if (!granted) {
+          return {
+            status: 'permission_denied',
+            folderName: savedDir.folderName,
+            error: `Il browser richiede una nuova autorizzazione per leggere la cartella memorizzata "${savedDir.folderName}".`,
+          };
+        }
+        return await scanDirectoryHandleForLatestBackup(
+          savedDir.handle,
+          savedDir.folderName
+        );
+      } catch (err) {
+        if (isUserAbortError(err)) {
+          return { status: 'cancelled' };
+        }
+        if (isSecurityContextError(err)) {
+          return {
+            status: 'security_blocked',
+            error:
+              'Il browser blocca l’accesso diretto alla cartella in questo riquadro.',
+          };
+        }
+        // If previously saved folder was moved/deleted, let the user select a folder immediately
+        const isNotFound =
+          err instanceof DOMException && err.name === 'NotFoundError';
+        if (!isNotFound) {
+          return {
+            status: 'permission_denied',
+            folderName: savedDir.folderName,
+            error: `Impossibile accedere alla cartella memorizzata "${savedDir.folderName}" (${describeFsError(err)}).`,
+          };
+        }
+      }
+    }
+  }
+
+  return pickAndLoadLatestBackupFromFolder({
+    rememberFolder: options?.rememberFolder !== false,
+  });
 }
 
 /**

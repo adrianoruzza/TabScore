@@ -11,7 +11,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
 import { ArchiveModal } from './components/ArchiveModal';
 import { AuditLogDrawer } from './components/AuditLogDrawer';
 import { BackupFolderModal } from './components/BackupFolderModal';
@@ -36,20 +43,20 @@ import { usePWAStatus } from './hooks/usePWAStatus';
 import type {
   ClassData,
   FolderDelivery,
+  FullBackupArchive,
   Plate,
+  SingleClassArchive,
   Student,
   StudentSupportTag,
 } from './types/gradebook';
 import { OFFICIAL_TABSCORE_ICON } from './utils/appAssets';
 import { getClassColorOption } from './utils/classColors';
 import {
-  downloadExistingBackupFileFromFolder,
-  inspectLocalBackupFolder,
-  openBackupFolderInSystemDialog,
-  saveFullBackupLocally,
+  isDirectoryPickerSupported,
+  loadLatestBackupFromFileList,
+  loadLatestBackupFromSavedOrPickedFolder,
   saveQuickFloppyBackup,
-  selectDedicatedBackupFolder,
-  type BackupFolderInspectionResult,
+  type FolderLatestBackupLoadResult,
 } from './utils/localBackup';
 import {
   flushUiSessionNow,
@@ -145,6 +152,19 @@ export default function App() {
       if (isQuickBackingUp) return;
       setIsQuickBackingUp(true);
       try {
+        // Capture current dirty revision BEFORE starting async persistence & backup
+        const targetRev = store.getDirtyRevision();
+        const localOk = await store.retryLocalSave();
+        if (!localOk) {
+          showBackupToast({
+            kind: 'error',
+            title: 'Errore salvataggio locale',
+            detail:
+              'Impossibile salvare le modifiche nell’archivio locale del dispositivo. Riprova.',
+          });
+          return;
+        }
+
         const res = await saveQuickFloppyBackup(state, { forceReselectFolder });
         if (res.ok) {
           const timestampLabel = new Date(res.savedAt).toLocaleString('it-IT', {
@@ -156,6 +176,13 @@ export default function App() {
           });
           if (res.method === 'directory') {
             const folderLabel = res.folderName || 'cartella selezionata';
+            store.completeManualSave(targetRev, {
+              classId: activeClass?.id ?? null,
+              className: activeClass?.name ?? 'Archivio completo',
+              category: 'archivio',
+              action: 'Backup rapido locale (.json)',
+              details: `Salvato backup "${res.fileName}" nella cartella "${folderLabel}".`,
+            });
             showBackupToast(
               {
                 kind: 'success',
@@ -164,14 +191,14 @@ export default function App() {
               },
               5500
             );
-            store.recordAuditAction(
-              activeClass?.id ?? null,
-              activeClass?.name ?? 'Archivio completo',
-              'archivio',
-              'Backup rapido locale (.json)',
-              `Salvato backup "${res.fileName}" nella cartella "${folderLabel}".`
-            );
           } else {
+            store.completeManualSave(targetRev, {
+              classId: activeClass?.id ?? null,
+              className: activeClass?.name ?? 'Archivio completo',
+              category: 'archivio',
+              action: 'Backup rapido locale (.json)',
+              details: `Scaricato backup locale "${res.fileName}".`,
+            });
             showBackupToast(
               {
                 kind: 'info',
@@ -181,13 +208,6 @@ export default function App() {
                   : res.fileName,
               },
               8500
-            );
-            store.recordAuditAction(
-              activeClass?.id ?? null,
-              activeClass?.name ?? 'Archivio completo',
-              'archivio',
-              'Backup rapido locale (.json)',
-              `Scaricato backup locale "${res.fileName}".`
             );
           }
         } else if (!res.cancelled && res.error) {
@@ -206,31 +226,90 @@ export default function App() {
       isQuickBackingUp,
       state,
       showBackupToast,
-      store.recordAuditAction,
+      store.getDirtyRevision,
+      store.retryLocalSave,
+      store.completeManualSave,
       activeClass?.id,
       activeClass?.name,
     ]
   );
 
-  // Independent "Apri cartella backup" modal & read-only folder inspection
+  // Automatic latest-backup folder loading from top-bar icon (remembered folder + fallback)
+  const quickFolderLoadInputRef = useRef<HTMLInputElement>(null);
   const [backupFolderOpen, setBackupFolderOpen] = useState(false);
   const [backupFolderLoading, setBackupFolderLoading] = useState(false);
-  const [backupFolderBusyAction, setBackupFolderBusyAction] = useState<
-    string | null
-  >(null);
-  const [backupFolderInspection, setBackupFolderInspection] =
-    useState<BackupFolderInspectionResult | null>(null);
-  const [backupFolderFeedback, setBackupFolderFeedback] = useState<{
-    kind: 'info' | 'success' | 'error';
-    text: string;
-  } | null>(null);
+  const [backupFolderRestoring, setBackupFolderRestoring] = useState(false);
+  const [backupFolderResult, setBackupFolderResult] =
+    useState<FolderLatestBackupLoadResult | null>(null);
+  const [quickFolderPickerBlocked, setQuickFolderPickerBlocked] =
+    useState(false);
 
-  const runInspectBackupFolder = useCallback(
-    async (requestPermission: boolean) => {
+  useEffect(() => {
+    if (quickFolderLoadInputRef.current) {
+      quickFolderLoadInputRef.current.setAttribute('webkitdirectory', '');
+      quickFolderLoadInputRef.current.setAttribute('directory', '');
+    }
+  }, [store.storageReady]);
+
+  const applyQuickFolderLoadResult = useCallback(
+    (result: FolderLatestBackupLoadResult) => {
+      if (result.status === 'cancelled') {
+        if (!backupFolderResult) {
+          setBackupFolderOpen(false);
+        }
+        return;
+      }
+      if (result.status === 'security_blocked') {
+        setQuickFolderPickerBlocked(true);
+        setBackupFolderOpen(false);
+        quickFolderLoadInputRef.current?.click();
+        return;
+      }
+      setBackupFolderResult(result);
+      setBackupFolderOpen(true);
+    },
+    [backupFolderResult]
+  );
+
+  const handleQuickLoadLatestBackup = useCallback(
+    async (forceReselect = false) => {
+      if (backupFolderLoading || backupFolderRestoring) return;
+
+      if (!isDirectoryPickerSupported() || quickFolderPickerBlocked) {
+        quickFolderLoadInputRef.current?.click();
+        return;
+      }
+
       setBackupFolderLoading(true);
       try {
-        const result = await inspectLocalBackupFolder({ requestPermission });
-        setBackupFolderInspection(result);
+        const result = await loadLatestBackupFromSavedOrPickedFolder({
+          forceReselect,
+          rememberFolder: true,
+        });
+        applyQuickFolderLoadResult(result);
+      } finally {
+        setBackupFolderLoading(false);
+      }
+    },
+    [
+      backupFolderLoading,
+      backupFolderRestoring,
+      quickFolderPickerBlocked,
+      applyQuickFolderLoadResult,
+    ]
+  );
+
+  const handleQuickFolderInputChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length === 0) return;
+
+      setBackupFolderLoading(true);
+      setBackupFolderOpen(true);
+      try {
+        const result = await loadLatestBackupFromFileList(files);
+        setBackupFolderResult(result);
       } finally {
         setBackupFolderLoading(false);
       }
@@ -238,131 +317,65 @@ export default function App() {
     []
   );
 
-  const handleOpenBackupFolder = useCallback(async () => {
-    setBackupFolderFeedback(null);
-    setBackupFolderOpen(true);
-    await runInspectBackupFolder(true);
-  }, [runInspectBackupFolder]);
-
-  const handleRefreshBackupFolder = useCallback(async () => {
-    setBackupFolderFeedback(null);
-    await runInspectBackupFolder(false);
-  }, [runInspectBackupFolder]);
-
-  const handleAuthorizeBackupFolderRead = useCallback(async () => {
-    setBackupFolderFeedback(null);
-    await runInspectBackupFolder(true);
-  }, [runInspectBackupFolder]);
-
-  const handleSelectBackupFolderFromModal = useCallback(async () => {
-    if (backupFolderBusyAction) return;
-    setBackupFolderBusyAction('select');
-    setBackupFolderFeedback(null);
-    try {
-      const pick = await selectDedicatedBackupFolder();
-      if (pick.ok) {
-        setBackupFolderFeedback({
-          kind: 'success',
-          text: `Cartella backup impostata su "${pick.folderName}". Nessun backup è stato avviato automaticamente.`,
-        });
-        await runInspectBackupFolder(false);
-      } else if (!pick.cancelled && pick.error) {
-        setBackupFolderFeedback({
-          kind: 'error',
-          text: pick.error,
-        });
-      }
-    } finally {
-      setBackupFolderBusyAction(null);
-    }
-  }, [backupFolderBusyAction, runInspectBackupFolder]);
-
-  const handleOpenSystemBackupDialog = useCallback(
-    async (target: 'latest' | 'dedicated' | 'downloads') => {
-      if (backupFolderBusyAction) return;
-      setBackupFolderBusyAction('open_dialog');
-      setBackupFolderFeedback(null);
+  const handleConfirmQuickFullRestore = useCallback(
+    async (
+      archive: FullBackupArchive,
+      fileName: string,
+      folderName: string
+    ) => {
+      if (backupFolderRestoring) return;
+      setBackupFolderRestoring(true);
       try {
-        const res = await openBackupFolderInSystemDialog(target);
-        if (res.ok && res.selectedFileName) {
-          setBackupFolderFeedback({
-            kind: 'info',
-            text: `File selezionato nel selettore di sistema: ${res.selectedFileName} (solo visualizzazione, nessuna modifica effettuata).`,
-          });
-        } else if (!res.ok && !res.cancelled && res.error) {
-          setBackupFolderFeedback({
-            kind: 'error',
-            text: res.error,
-          });
-        }
-      } finally {
-        setBackupFolderBusyAction(null);
-      }
-    },
-    [backupFolderBusyAction]
-  );
-
-  const handleDownloadExistingBackupFile = useCallback(
-    async (fileName: string) => {
-      if (backupFolderBusyAction) return;
-      setBackupFolderBusyAction('download_copy');
-      setBackupFolderFeedback(null);
-      try {
-        const res = await downloadExistingBackupFileFromFolder(fileName);
-        if (res.ok) {
-          setBackupFolderFeedback({
-            kind: 'success',
-            text: `Copia di "${fileName}" scaricata sul dispositivo senza modificare il file originale.`,
-          });
+        const persistedOk = await store.importFullBackup(archive);
+        if (persistedOk) {
+          setBackupFolderOpen(false);
+          setBackupFolderResult(null);
+          showBackupToast(
+            {
+              kind: 'success',
+              title: 'Ultimo backup ripristinato',
+              detail: `${fileName} (cartella "${folderName}")`,
+            },
+            5500
+          );
         } else {
-          setBackupFolderFeedback({
+          showBackupToast({
             kind: 'error',
-            text: res.error,
+            title: 'Ripristino caricato ma salvataggio locale fallito',
+            detail:
+              'I dati del backup sono stati caricati in memoria ma non è stato possibile salvarli in locale. Clicca sul floppy per riprovare.',
           });
         }
       } finally {
-        setBackupFolderBusyAction(null);
+        setBackupFolderRestoring(false);
       }
     },
-    [backupFolderBusyAction]
+    [backupFolderRestoring, store.importFullBackup, showBackupToast]
   );
 
-  const handleManualDownloadBackupFromFolderModal = useCallback(async () => {
-    if (backupFolderBusyAction) return;
-    setBackupFolderBusyAction('manual_backup');
-    setBackupFolderFeedback(null);
-    try {
-      const res = await saveFullBackupLocally(state, { preferDownload: true });
-      if (res.ok) {
-        setBackupFolderFeedback({
+  const handleConfirmQuickSingleClassImport = useCallback(
+    (
+      archive: SingleClassArchive,
+      mode: 'add_new' | 'replace_existing',
+      fileName: string
+    ) => {
+      store.importSingleClass(archive, mode);
+      setBackupFolderOpen(false);
+      setBackupFolderResult(null);
+      showBackupToast(
+        {
           kind: 'success',
-          text: `Backup "${res.fileName}" scaricato nella cartella Download del browser.`,
-        });
-        store.recordAuditAction(
-          activeClass?.id ?? null,
-          activeClass?.name ?? 'Archivio completo',
-          'archivio',
-          'Esportazione backup completo (.json)',
-          `Scaricato backup locale "${res.fileName}".`
-        );
-        await runInspectBackupFolder(false);
-      } else if (!res.cancelled && res.error) {
-        setBackupFolderFeedback({
-          kind: 'error',
-          text: res.error,
-        });
-      }
-    } finally {
-      setBackupFolderBusyAction(null);
-    }
-  }, [
-    backupFolderBusyAction,
-    state,
-    store.recordAuditAction,
-    activeClass?.id,
-    activeClass?.name,
-    runInspectBackupFolder,
-  ]);
+          title:
+            mode === 'replace_existing'
+              ? `Classe "${archive.classData.name}" aggiornata`
+              : `Classe "${archive.classData.name}" importata`,
+          detail: fileName,
+        },
+        5500
+      );
+    },
+    [store.importSingleClass, showBackupToast]
+  );
 
   // Modals & Drawers
   const [classManagerOpen, setClassManagerOpen] = useState(false);
@@ -1132,33 +1145,22 @@ export default function App() {
             <button
               type="button"
               disabled={isQuickBackingUp}
-              data-save-status={store.saveStatus}
-              onClick={() => {
-                if (store.hasUnsavedChanges || store.saveStatus === 'error') {
-                  void store.retryLocalSave();
-                }
-                void handleQuickFloppyBackup(false);
-              }}
+              data-save-status={store.hasUnsavedChanges ? 'dirty' : 'saved'}
+              onClick={() => void handleQuickFloppyBackup(false)}
               title={
-                store.saveStatus === 'error'
-                  ? 'Salva backup — Errore salvataggio locale: clicca per riprovare'
-                  : store.hasUnsavedChanges ||
-                    store.saveStatus === 'dirty' ||
-                    store.saveStatus === 'saving' ||
-                    isQuickBackingUp
-                  ? 'Salva backup — Salvataggio modifiche in corso'
-                  : 'Salva backup — Tutti i dati salvati'
+                store.hasUnsavedChanges
+                  ? 'Salva backup — Modifiche da salvare'
+                  : 'Salva backup — Tutti i dati sono salvati'
               }
-              aria-label="Salva backup"
+              aria-label={
+                store.hasUnsavedChanges
+                  ? 'Salva backup — Modifiche da salvare'
+                  : 'Salva backup — Tutti i dati sono salvati'
+              }
               className={`inline-flex h-7 w-7 items-center justify-center rounded disabled:cursor-wait ${
-                store.saveStatus === 'error'
-                  ? 'bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700'
-                  : store.hasUnsavedChanges ||
-                    store.saveStatus === 'dirty' ||
-                    store.saveStatus === 'saving' ||
-                    isQuickBackingUp
-                  ? 'bg-blue-50 text-blue-600 hover:bg-blue-100 hover:text-blue-700'
-                  : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'
+                store.hasUnsavedChanges
+                  ? 'text-slate-800 hover:bg-slate-100 hover:text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-100 hover:text-slate-400'
               }`}
             >
               <Save className="h-3.5 w-3.5" />
@@ -1167,19 +1169,22 @@ export default function App() {
               aria-hidden="true"
               className="h-4 w-px bg-slate-200"
             />
+            <input
+              ref={quickFolderLoadInputRef}
+              type="file"
+              multiple
+              onChange={handleQuickFolderInputChange}
+              className="hidden"
+            />
             <button
               type="button"
-              disabled={backupFolderLoading}
-              onClick={() => void handleOpenBackupFolder()}
-              title="Apri cartella backup"
-              aria-label="Apri cartella backup"
+              disabled={backupFolderLoading || backupFolderRestoring}
+              onClick={() => void handleQuickLoadLatestBackup(false)}
+              title="Carica ultimo backup da cartella"
+              aria-label="Carica ultimo backup da cartella"
               className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:cursor-wait disabled:text-slate-400"
             >
-              <FolderOpen
-                className={`h-3.5 w-3.5 ${
-                  backupFolderLoading ? 'text-blue-600' : ''
-                }`}
-              />
+              <FolderOpen className="h-3.5 w-3.5" />
             </button>
           </div>
 
@@ -1678,6 +1683,17 @@ export default function App() {
         lastSavedAt={store.lastSavedAt}
         onImportSingleClass={store.importSingleClass}
         onImportFullBackup={store.importFullBackup}
+        onEnsureLocalSaved={store.retryLocalSave}
+        onGetDirtyRevision={store.getDirtyRevision}
+        onFullBackupSaved={(savedUpToRevision, action, details) =>
+          store.completeManualSave(savedUpToRevision, {
+            classId: activeClass?.id ?? null,
+            className: activeClass?.name ?? 'Archivio completo',
+            category: 'archivio',
+            action,
+            details,
+          })
+        }
         onLogExport={(action, details) =>
           store.recordAuditAction(
             activeClass?.id ?? null,
@@ -1693,22 +1709,16 @@ export default function App() {
       <BackupFolderModal
         open={backupFolderOpen}
         loading={backupFolderLoading}
-        busyAction={backupFolderBusyAction}
-        inspection={backupFolderInspection}
-        actionFeedback={backupFolderFeedback}
+        restoring={backupFolderRestoring}
+        result={backupFolderResult}
+        existingClassIds={state.classes.map((c) => c.id)}
         onClose={() => setBackupFolderOpen(false)}
-        onRefresh={() => void handleRefreshBackupFolder()}
-        onAuthorizeRead={() => void handleAuthorizeBackupFolderRead()}
-        onSelectFolder={() => void handleSelectBackupFolderFromModal()}
-        onOpenSystemDialog={(target) =>
-          void handleOpenSystemBackupDialog(target)
+        onRetryRememberedFolder={() => void handleQuickLoadLatestBackup(false)}
+        onSelectDifferentFolder={() => void handleQuickLoadLatestBackup(true)}
+        onConfirmFullRestore={(archive, fileName, folderName) =>
+          void handleConfirmQuickFullRestore(archive, fileName, folderName)
         }
-        onDownloadExistingFile={(fileName) =>
-          void handleDownloadExistingBackupFile(fileName)
-        }
-        onManualDownloadBackup={() =>
-          void handleManualDownloadBackupFromFolderModal()
-        }
+        onConfirmSingleClassImport={handleConfirmQuickSingleClassImport}
         onOpenArchiveModal={() => {
           setBackupFolderOpen(false);
           setArchiveOpen(true);

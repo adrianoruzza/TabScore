@@ -406,11 +406,12 @@ export function buildTimestampedBackupFileName(
   const dd = pad(date.getDate());
   const hh = pad(date.getHours());
   const min = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
   const suffix =
     typeof sequence === 'number' && Number.isInteger(sequence) && sequence >= 2
       ? `_${sequence}`
       : '';
-  return `backup-tabscore-${yyyy}-${mm}-${dd}_${hh}-${min}${suffix}.json`;
+  return `BACKUP_TabScore_${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}${suffix}.json`;
 }
 
 export function exportFullBackupJson(state: GradebookStoreState): void {

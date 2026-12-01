@@ -52,7 +52,14 @@ interface ArchiveModalProps {
     archive: SingleClassArchive,
     mode: 'add_new' | 'replace_existing'
   ) => void;
-  onImportFullBackup: (backup: FullBackupArchive) => void;
+  onImportFullBackup: (backup: FullBackupArchive) => Promise<boolean>;
+  onEnsureLocalSaved: () => Promise<boolean>;
+  onGetDirtyRevision: () => number;
+  onFullBackupSaved: (
+    savedUpToRevision: number,
+    action: string,
+    details: string
+  ) => void;
   onLogExport: (action: string, details: string) => void;
   onClose: () => void;
 }
@@ -105,6 +112,9 @@ export function ArchiveModal({
   lastSavedAt,
   onImportSingleClass,
   onImportFullBackup,
+  onEnsureLocalSaved,
+  onGetDirtyRevision,
+  onFullBackupSaved,
   onLogExport,
   onClose,
 }: ArchiveModalProps) {
@@ -203,6 +213,14 @@ export function ArchiveModal({
     setBackupError(null);
     setBackupSuccess(null);
     try {
+      const targetRev = onGetDirtyRevision();
+      const localOk = await onEnsureLocalSaved();
+      if (!localOk) {
+        setBackupError(
+          'Impossibile completare il salvataggio nell’archivio locale prima del backup.'
+        );
+        return;
+      }
       const res = await saveFullBackupToDedicatedFolder(storeState);
       if (res.ok) {
         const sizeKb = Math.max(1, Math.round(res.sizeBytes / 1024));
@@ -210,7 +228,8 @@ export function ArchiveModal({
         setBackupSuccess(
           `Backup salvato in "${res.folderName ?? 'Cartella backup'}/${res.fileName}" (${sizeKb} KB).`
         );
-        onLogExport(
+        onFullBackupSaved(
+          targetRev,
           'Backup completo locale (.json)',
           `Salvato backup completo "${res.fileName}" nella cartella locale "${res.folderName ?? 'dedicata'}" (${storeState.classes.length} classi).`
         );
@@ -228,6 +247,14 @@ export function ArchiveModal({
     setBackupError(null);
     setBackupSuccess(null);
     try {
+      const targetRev = onGetDirtyRevision();
+      const localOk = await onEnsureLocalSaved();
+      if (!localOk) {
+        setBackupError(
+          'Impossibile completare il salvataggio nell’archivio locale prima del backup.'
+        );
+        return;
+      }
       const res = await saveFullBackupLocally(storeState, { preferDownload });
       if (res.ok) {
         const sizeKb = Math.max(1, Math.round(res.sizeBytes / 1024));
@@ -236,7 +263,8 @@ export function ArchiveModal({
             ? `Backup locale salvato come "${res.fileName}" (${sizeKb} KB).`
             : `Download locale avviato: "${res.fileName}" (${sizeKb} KB).`
         );
-        onLogExport(
+        onFullBackupSaved(
+          targetRev,
           'Backup completo locale (.json)',
           `Esportato backup completo locale "${res.fileName}" (${storeState.classes.length} classi).`
         );
@@ -367,8 +395,13 @@ export function ArchiveModal({
 
     setFolderScanBusy(true);
     try {
-      const result = await pickAndLoadLatestBackupFromFolder();
+      const result = await pickAndLoadLatestBackupFromFolder({
+        rememberFolder: true,
+      });
       applyFolderLoadResult(result);
+      if ('folderName' in result && result.folderName) {
+        setDedicatedFolderName(result.folderName);
+      }
     } finally {
       setFolderScanBusy(false);
     }
@@ -582,7 +615,7 @@ export function ArchiveModal({
                             : 'text-blue-100'
                         }`}
                       >
-                        File con data e ora: backup-tabscore-AAAA-MM-GG_HH-MM.json
+                        File con data e ora: BACKUP_TabScore_AAAA-MM-GG_HH-MM-SS.json
                       </div>
                     </div>
                   </div>
@@ -911,9 +944,19 @@ export function ArchiveModal({
                   <button
                     type="button"
                     onClick={() => {
-                      onImportFullBackup(pendingImport.archive);
-                      setPendingImport(null);
-                      setImportSuccess('Backup completo ripristinato con successo nell’archivio locale.');
+                      const archiveToRestore = pendingImport.archive;
+                      void onImportFullBackup(archiveToRestore).then((ok) => {
+                        if (ok) {
+                          setPendingImport(null);
+                          setImportSuccess(
+                            'Backup completo ripristinato e salvato con successo nell’archivio locale.'
+                          );
+                        } else {
+                          setImportError(
+                            'I dati sono stati caricati ma il salvataggio nell’archivio locale non è riuscito. Riprova a salvare.'
+                          );
+                        }
+                      });
                     }}
                     className="rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800"
                   >

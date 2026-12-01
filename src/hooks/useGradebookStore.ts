@@ -43,10 +43,12 @@ import {
 } from '../utils/studentImport';
 import {
   createInitialSaveSnapshot,
+  isSaveIndicatorDirty,
+  markLocalPersistSucceeded,
+  markManualSaveSucceeded,
   markSaveDirty,
   markSaveFailed,
   markSaveStarted,
-  markSaveSucceeded,
   type LocalSaveSnapshot,
 } from '../utils/saveStateTracker';
 import {
@@ -1071,11 +1073,15 @@ export function useGradebookStore() {
   const state = storeRecord.state;
   const stateRef = useRef(state);
   stateRef.current = state;
+  const historyRef = useRef<StoreHistoryState>(storeRecord.history);
+  historyRef.current = storeRecord.history;
   const canPersistRef = useRef(false);
   const saveSnapRef = useRef<LocalSaveSnapshot>(saveSnapshot);
   saveSnapRef.current = saveSnapshot;
   const persistTimerRef = useRef<number | null>(null);
   const inFlightPersistRef = useRef<Promise<boolean> | null>(null);
+  const pendingCleanCheckpointRevRef = useRef<number | null>(null);
+  const silentPersistPendingRef = useRef<boolean>(false);
 
   const updateSaveSnap = useCallback(
     (updater: (prev: LocalSaveSnapshot) => LocalSaveSnapshot) => {
@@ -1097,12 +1103,24 @@ export function useGradebookStore() {
       let lastOk = true;
       while (canPersistRef.current) {
         const snap = saveSnapRef.current;
-        if (snap.dirtyRevision <= snap.persistedRevision && snap.status !== 'error') {
+        const needsLocalWrite =
+          snap.dirtyRevision > snap.persistedRevision ||
+          snap.status === 'error' ||
+          silentPersistPendingRef.current;
+        if (!needsLocalWrite) {
           break;
         }
         const targetRevision = snap.dirtyRevision;
+        const isSilentOnly =
+          snap.dirtyRevision <= snap.persistedRevision &&
+          snap.status !== 'error' &&
+          silentPersistPendingRef.current;
+        silentPersistPendingRef.current = false;
         const payload = stateRef.current;
-        updateSaveSnap((prev) => markSaveStarted(prev));
+
+        if (!isSilentOnly) {
+          updateSaveSnap((prev) => markSaveStarted(prev));
+        }
 
         try {
           const res = await persistArchiveLocally(payload, {
@@ -1115,13 +1133,37 @@ export function useGradebookStore() {
             setStorageEngine(res.engine);
             setLastSavedAt(res.savedAt);
             setStorageError(null);
-            const after = updateSaveSnap((prev) =>
-              markSaveSucceeded(prev, targetRevision)
-            );
-            lastOk = true;
-            // If another edit arrived while saving, loop immediately so floppy stays colored until latest write succeeds
-            if (after.dirtyRevision > after.persistedRevision) {
-              continue;
+
+            if (!isSilentOnly) {
+              const cleanRev = pendingCleanCheckpointRevRef.current;
+              const alsoMarkCleanCheckpoint =
+                cleanRev !== null &&
+                targetRevision >= cleanRev &&
+                saveSnapRef.current.dirtyRevision === cleanRev;
+              if (cleanRev !== null && targetRevision >= cleanRev) {
+                pendingCleanCheckpointRevRef.current = null;
+              }
+              const after = updateSaveSnap((prev) =>
+                markLocalPersistSucceeded(prev, targetRevision, {
+                  alsoMarkCleanCheckpoint,
+                })
+              );
+              lastOk = true;
+              if (
+                after.dirtyRevision > after.persistedRevision ||
+                silentPersistPendingRef.current
+              ) {
+                continue;
+              }
+            } else {
+              lastOk = true;
+              if (
+                saveSnapRef.current.dirtyRevision >
+                  saveSnapRef.current.persistedRevision ||
+                silentPersistPendingRef.current
+              ) {
+                continue;
+              }
             }
             break;
           } else {
@@ -1129,6 +1171,7 @@ export function useGradebookStore() {
               res.error ||
               'Errore durante il salvataggio locale dei dati sul dispositivo.';
             setStorageError(errMsg);
+            pendingCleanCheckpointRevRef.current = null;
             updateSaveSnap((prev) => markSaveFailed(prev, errMsg));
             lastOk = false;
             break;
@@ -1137,6 +1180,7 @@ export function useGradebookStore() {
           const errMsg =
             'Errore durante il salvataggio locale dei dati sul dispositivo.';
           setStorageError(errMsg);
+          pendingCleanCheckpointRevRef.current = null;
           updateSaveSnap((prev) => markSaveFailed(prev, errMsg));
           lastOk = false;
           break;
@@ -1145,11 +1189,12 @@ export function useGradebookStore() {
       return lastOk;
     })().finally(() => {
       inFlightPersistRef.current = null;
-      // Edge case: an edit arrived right as the promise settled
       if (
         canPersistRef.current &&
-        saveSnapRef.current.dirtyRevision > saveSnapRef.current.persistedRevision &&
-        saveSnapRef.current.status !== 'error'
+        ((saveSnapRef.current.dirtyRevision >
+          saveSnapRef.current.persistedRevision &&
+          saveSnapRef.current.status !== 'error') ||
+          silentPersistPendingRef.current)
       ) {
         if (persistTimerRef.current !== null && typeof window !== 'undefined') {
           window.clearTimeout(persistTimerRef.current);
@@ -1164,27 +1209,45 @@ export function useGradebookStore() {
   }, [updateSaveSnap]);
 
   const enqueuePersist = useCallback(
-    (_nextState: GradebookStoreState, options?: { immediate?: boolean }) => {
-      if (!canPersistRef.current) return;
-      updateSaveSnap((prev) => markSaveDirty(prev));
+    (
+      _nextState: GradebookStoreState,
+      options?: { immediate?: boolean; cleanCheckpointOnPersist?: boolean }
+    ): Promise<boolean> => {
+      if (!canPersistRef.current) return Promise.resolve(false);
+      const nextSnap = updateSaveSnap((prev) => markSaveDirty(prev));
+      if (options?.cleanCheckpointOnPersist) {
+        pendingCleanCheckpointRevRef.current = nextSnap.dirtyRevision;
+      } else {
+        // Any subsequent user edit invalidates a pending clean-restore checkpoint
+        pendingCleanCheckpointRevRef.current = null;
+      }
 
       if (persistTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(persistTimerRef.current);
         persistTimerRef.current = null;
       }
 
-      // If a write is already running, it will automatically pick up the new dirtyRevision upon completion.
-      if (inFlightPersistRef.current) return;
+      if (inFlightPersistRef.current) {
+        return inFlightPersistRef.current.then(() => {
+          if (
+            saveSnapRef.current.dirtyRevision >
+            saveSnapRef.current.persistedRevision
+          ) {
+            return runPersistCycle();
+          }
+          return saveSnapRef.current.status !== 'error';
+        });
+      }
 
       const delayMs = options?.immediate ? 0 : 180;
       if (delayMs === 0 || typeof window === 'undefined') {
-        void runPersistCycle();
-      } else {
-        persistTimerRef.current = window.setTimeout(() => {
-          persistTimerRef.current = null;
-          void runPersistCycle();
-        }, delayMs);
+        return runPersistCycle();
       }
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        void runPersistCycle();
+      }, delayMs);
+      return Promise.resolve(true);
     },
     [runPersistCycle, updateSaveSnap]
   );
@@ -1196,15 +1259,70 @@ export function useGradebookStore() {
       persistTimerRef.current = null;
     }
     const snap = saveSnapRef.current;
-    if (snap.dirtyRevision <= snap.persistedRevision && snap.status === 'saved') {
+    if (
+      snap.dirtyRevision <= snap.persistedRevision &&
+      snap.status !== 'error' &&
+      !silentPersistPendingRef.current
+    ) {
       return true;
     }
     return runPersistCycle();
   }, [runPersistCycle]);
 
+  const getDirtyRevision = useCallback(
+    () => saveSnapRef.current.dirtyRevision,
+    []
+  );
+
+  const completeManualSave = useCallback(
+    (
+      savedUpToRevision: number,
+      audit?: {
+        classId: string | null;
+        className: string;
+        category: AuditCategory;
+        action: string;
+        details: string;
+      }
+    ) => {
+      if (!canPersistRef.current) return;
+      updateSaveSnap((prev) =>
+        markManualSaveSucceeded(prev, savedUpToRevision)
+      );
+
+      if (audit) {
+        const current = stateRef.current;
+        const nextState: GradebookStoreState = {
+          ...current,
+          auditLog: [
+            makeLog(
+              audit.classId,
+              audit.className,
+              audit.category,
+              audit.action,
+              audit.details
+            ),
+            ...current.auditLog,
+          ].slice(0, 500),
+        };
+        stateRef.current = nextState;
+        setStoreRecord((prev) => ({
+          state: nextState,
+          history: prev.history,
+        }));
+        // Persist the audit log entry silently without re-dirtying the floppy indicator
+        silentPersistPendingRef.current = true;
+        void runPersistCycle();
+      }
+    },
+    [runPersistCycle, updateSaveSnap]
+  );
+
   useEffect(() => {
     let active = true;
     canPersistRef.current = false;
+    pendingCleanCheckpointRevRef.current = null;
+    silentPersistPendingRef.current = false;
     if (persistTimerRef.current !== null && typeof window !== 'undefined') {
       window.clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
@@ -1236,6 +1354,7 @@ export function useGradebookStore() {
             : res.state;
 
         stateRef.current = hydratedState;
+        historyRef.current = EMPTY_STORE_HISTORY;
         setStoreRecord({
           state: hydratedState,
           history: EMPTY_STORE_HISTORY,
@@ -1267,12 +1386,16 @@ export function useGradebookStore() {
     };
   }, [hydrationAttempt]);
 
-  // Emergency save on tab close / reload / app backgrounding — only flushes if unsaved edits exist
+  // Emergency save on tab close / reload / app backgrounding — only flushes if unpersisted local edits exist
   useEffect(() => {
     const flushNow = () => {
       if (!canPersistRef.current) return;
       const snap = saveSnapRef.current;
-      if (snap.dirtyRevision <= snap.persistedRevision && snap.status === 'saved') {
+      if (
+        !snap.hasUnpersistedLocalChanges &&
+        snap.status !== 'error' &&
+        !silentPersistPendingRef.current
+      ) {
         return;
       }
       if (persistTimerRef.current !== null && typeof window !== 'undefined') {
@@ -1312,29 +1435,37 @@ export function useGradebookStore() {
         recordHistory?: boolean;
         label?: string;
         coalesceKey?: string;
+        immediatePersist?: boolean;
+        cleanCheckpointOnPersist?: boolean;
       }
-    ) => {
-      if (!canPersistRef.current) return;
+    ): Promise<boolean> => {
+      if (!canPersistRef.current) return Promise.resolve(false);
       const recordHistory = options?.recordHistory !== false;
-      setStoreRecord((prev) => {
-        const rawNext = updater(prev.state);
-        if (rawNext === prev.state) return prev;
-        const next =
-          rawNext.auditLog.length > 500
-            ? { ...rawNext, auditLog: rawNext.auditLog.slice(0, 500) }
-            : rawNext;
-        stateRef.current = next;
-        enqueuePersist(next);
-        const nextHistory = recordHistory
-          ? pushHistoryEntry(prev.history, prev.state, next, {
-              label: options?.label,
-              coalesceKey: options?.coalesceKey,
-            })
-          : prev.history;
-        return {
-          state: next,
-          history: nextHistory,
-        };
+      const currentState = stateRef.current;
+      const rawNext = updater(currentState);
+      if (rawNext === currentState) return Promise.resolve(true);
+
+      const next =
+        rawNext.auditLog.length > 500
+          ? { ...rawNext, auditLog: rawNext.auditLog.slice(0, 500) }
+          : rawNext;
+      const nextHistory = recordHistory
+        ? pushHistoryEntry(historyRef.current, currentState, next, {
+            label: options?.label,
+            coalesceKey: options?.coalesceKey,
+          })
+        : historyRef.current;
+
+      stateRef.current = next;
+      historyRef.current = nextHistory;
+      setStoreRecord({
+        state: next,
+        history: nextHistory,
+      });
+
+      return enqueuePersist(next, {
+        immediate: options?.immediatePersist,
+        cleanCheckpointOnPersist: options?.cleanCheckpointOnPersist,
       });
     },
     [enqueuePersist]
@@ -1342,30 +1473,28 @@ export function useGradebookStore() {
 
   const undo = useCallback(() => {
     if (!canPersistRef.current) return;
-    setStoreRecord((prev) => {
-      const result = applyUndoHistory(prev.state, prev.history);
-      if (!result) return prev;
-      stateRef.current = result.state;
-      enqueuePersist(result.state);
-      return {
-        state: result.state,
-        history: result.history,
-      };
+    const result = applyUndoHistory(stateRef.current, historyRef.current);
+    if (!result) return;
+    stateRef.current = result.state;
+    historyRef.current = result.history;
+    setStoreRecord({
+      state: result.state,
+      history: result.history,
     });
+    void enqueuePersist(result.state);
   }, [enqueuePersist]);
 
   const redo = useCallback(() => {
     if (!canPersistRef.current) return;
-    setStoreRecord((prev) => {
-      const result = applyRedoHistory(prev.state, prev.history);
-      if (!result) return prev;
-      stateRef.current = result.state;
-      enqueuePersist(result.state);
-      return {
-        state: result.state,
-        history: result.history,
-      };
+    const result = applyRedoHistory(stateRef.current, historyRef.current);
+    if (!result) return;
+    stateRef.current = result.state;
+    historyRef.current = result.history;
+    setStoreRecord({
+      state: result.state,
+      history: result.history,
     });
+    void enqueuePersist(result.state);
   }, [enqueuePersist]);
 
   const canUndo = storeRecord.history.past.length > 0;
@@ -1425,6 +1554,16 @@ export function useGradebookStore() {
         const target = prev.classes.find((c) => c.id === classId);
         if (!target) return prev;
         const nextName = input.name.trim();
+        const nextSchoolYear = input.schoolYear.trim();
+        const nextColor = input.color ?? target.color;
+        if (
+          target.name === nextName &&
+          target.schoolYear === nextSchoolYear &&
+          target.color === nextColor &&
+          target.subject === undefined
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           classes: prev.classes.map((c) => {
@@ -1432,8 +1571,8 @@ export function useGradebookStore() {
             const nextClass: ClassData = {
               ...c,
               name: nextName,
-              schoolYear: input.schoolYear.trim(),
-              color: input.color ?? c.color,
+              schoolYear: nextSchoolYear,
+              color: nextColor,
               updatedAt: new Date().toISOString(),
             };
             delete nextClass.subject;
@@ -1661,6 +1800,18 @@ export function useGradebookStore() {
         if (!target || !stu) return prev;
         const nextLast = input.lastName.trim();
         const nextFirst = input.firstName.trim();
+        const prevTags = stu.supportNeeds ?? [];
+        const sameTags =
+          prevTags.length === normalizedTags.length &&
+          prevTags.every((t, i) => t === normalizedTags[i]);
+        if (
+          stu.lastName === nextLast &&
+          stu.firstName === nextFirst &&
+          sameTags &&
+          Boolean(stu.exemptFromPenalties) === effectiveExempt
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           classes: prev.classes.map((c) =>
@@ -2025,6 +2176,17 @@ export function useGradebookStore() {
         const target = prev.classes.find((c) => c.id === classId);
         const existing = target?.plates.find((p) => p.id === plateId);
         if (!target || !existing) return prev;
+        const nextTitle = input.title.trim();
+        const nextNotes = input.notes.trim();
+        if (
+          existing.number === input.number &&
+          existing.title === nextTitle &&
+          existing.assignedDate === input.assignedDate &&
+          existing.dueDate === input.dueDate &&
+          existing.notes === nextNotes
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           classes: prev.classes.map((c) =>
@@ -2036,10 +2198,10 @@ export function useGradebookStore() {
                       ? {
                           ...p,
                           number: input.number,
-                          title: input.title.trim(),
+                          title: nextTitle,
                           assignedDate: input.assignedDate,
                           dueDate: input.dueDate,
-                          notes: input.notes.trim(),
+                          notes: nextNotes,
                         }
                       : p
                   ),
@@ -2445,6 +2607,19 @@ export function useGradebookStore() {
         const existing = target?.folders.find((f) => f.id === folderId);
         if (!target || !existing) return prev;
         const uniquePlates = Array.from(new Set(input.plateIds));
+        const nextTitle = input.title.trim();
+        const nextNotes = input.notes.trim();
+        const samePlates =
+          existing.plateIds.length === uniquePlates.length &&
+          existing.plateIds.every((id, idx) => id === uniquePlates[idx]);
+        if (
+          existing.title === nextTitle &&
+          existing.dueDate === input.dueDate &&
+          existing.notes === nextNotes &&
+          samePlates
+        ) {
+          return prev;
+        }
         const interval = formatPlateInterval(uniquePlates, target.plates);
         return {
           ...prev,
@@ -2456,10 +2631,10 @@ export function useGradebookStore() {
                     f.id === folderId
                       ? {
                           ...f,
-                          title: input.title.trim(),
+                          title: nextTitle,
                           dueDate: input.dueDate,
                           plateIds: uniquePlates,
-                          notes: input.notes.trim(),
+                          notes: nextNotes,
                         }
                       : f
                   ),
@@ -2585,6 +2760,24 @@ export function useGradebookStore() {
             ...prevRec,
             ...sanitizedPatch,
           };
+
+          const extraChanged =
+            nextRec.extraMissingPlateIds.length !==
+              prevRec.extraMissingPlateIds.length ||
+            nextRec.extraMissingPlateIds.some(
+              (id, idx) => id !== prevRec.extraMissingPlateIds[idx]
+            );
+          const recChanged =
+            nextRec.actualDeliveryDate !== prevRec.actualDeliveryDate ||
+            (nextRec.manualDelayDays ?? 0) !== (prevRec.manualDelayDays ?? 0) ||
+            (nextRec.manualFinalGrade ?? null) !==
+              (prevRec.manualFinalGrade ?? null) ||
+            Boolean(nextRec.manualGradeOverridden) !==
+              Boolean(prevRec.manualGradeOverridden) ||
+            nextRec.status !== prevRec.status ||
+            nextRec.notes !== prevRec.notes ||
+            extraChanged;
+          if (!recChanged) return prev;
 
           const detailsParts = [
             `Stato: ${nextRec.status}`,
@@ -2854,6 +3047,17 @@ export function useGradebookStore() {
       commit((prev) => {
         const target = prev.classes.find((c) => c.id === classId);
         if (!target) return prev;
+        const s = target.settings;
+        if (
+          s.penaltyNo === settings.penaltyNo &&
+          s.penaltyMissing === settings.penaltyMissing &&
+          s.penaltyLatePerDay === settings.penaltyLatePerDay &&
+          s.toleranceDays === settings.toleranceDays &&
+          s.defaultPlatesPerFolder === settings.defaultPlatesPerFolder &&
+          s.roundingMode === settings.roundingMode
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           classes: prev.classes.map((c) =>
@@ -2953,25 +3157,31 @@ export function useGradebookStore() {
   );
 
   const importFullBackup = useCallback(
-    (backup: FullBackupArchive) => {
-      commit((prev) => {
-        const normalizedClasses = sortAndNormalizeClasses(backup.classes);
-        return {
-          version: backup.version ?? prev.version,
-          activeClassId: normalizedClasses[0]?.id ?? null,
-          classes: normalizedClasses,
-          auditLog: [
-            makeLog(
-              null,
-              'Archivio completo',
-              'archivio',
-              'Ripristino backup completo',
-              `Ripristinate ${normalizedClasses.length} classi dal backup del ${backup.exportedAt.slice(0, 10)}.`
-            ),
-            ...(backup.auditLog ?? []),
-          ],
-        };
-      });
+    (backup: FullBackupArchive): Promise<boolean> => {
+      return commit(
+        (prev) => {
+          const normalizedClasses = sortAndNormalizeClasses(backup.classes);
+          return {
+            version: backup.version ?? prev.version,
+            activeClassId: normalizedClasses[0]?.id ?? null,
+            classes: normalizedClasses,
+            auditLog: [
+              makeLog(
+                null,
+                'Archivio completo',
+                'archivio',
+                'Ripristino backup completo',
+                `Ripristinate ${normalizedClasses.length} classi dal backup del ${backup.exportedAt.slice(0, 10)}.`
+              ),
+              ...(backup.auditLog ?? []),
+            ],
+          };
+        },
+        {
+          immediatePersist: true,
+          cleanCheckpointOnPersist: true,
+        }
+      );
     },
     [commit]
   );
@@ -2984,18 +3194,25 @@ export function useGradebookStore() {
       action: string,
       details: string
     ) => {
-      commit(
-        (prev) => ({
-          ...prev,
-          auditLog: [
-            makeLog(classId, className, category, action, details),
-            ...prev.auditLog,
-          ],
-        }),
-        { recordHistory: false }
-      );
+      if (!canPersistRef.current) return;
+      const current = stateRef.current;
+      const nextState: GradebookStoreState = {
+        ...current,
+        auditLog: [
+          makeLog(classId, className, category, action, details),
+          ...current.auditLog,
+        ].slice(0, 500),
+      };
+      stateRef.current = nextState;
+      setStoreRecord((prev) => ({
+        state: nextState,
+        history: prev.history,
+      }));
+      // Read-only export logs persist silently without marking school data dirty
+      silentPersistPendingRef.current = true;
+      void runPersistCycle();
     },
-    [commit]
+    [runPersistCycle]
   );
 
   return {
@@ -3008,9 +3225,11 @@ export function useGradebookStore() {
     storageError,
     clearStorageError,
     saveStatus: saveSnapshot.status,
-    hasUnsavedChanges: saveSnapshot.hasUnsavedChanges,
+    hasUnsavedChanges: isSaveIndicatorDirty(saveSnapshot),
     isSavingLocal: saveSnapshot.isSaving,
     retryLocalSave,
+    getDirtyRevision,
+    completeManualSave,
     activeClass,
     undo,
     redo,
