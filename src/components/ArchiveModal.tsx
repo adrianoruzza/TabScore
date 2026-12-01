@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   FileSpreadsheet,
@@ -23,12 +24,17 @@ import {
   getDedicatedBackupFolderName,
   isDirectoryPickerSupported,
   isSaveFilePickerSupported,
+  loadLatestBackupFromFileList,
+  pickAndLoadLatestBackupFromFolder,
   saveFullBackupLocally,
   saveFullBackupToDedicatedFolder,
   saveSingleClassBackupLocally,
   selectDedicatedBackupFolder,
   summarizeArchiveForConfirmation,
   type ArchivePreviewSummary,
+  type CorruptedBackupFileInfo,
+  type FolderLatestBackupLoadResult,
+  type ResolvedFolderBackupCandidate,
 } from '../utils/localBackup';
 import type { PersistenceEngine } from '../utils/localDatabase';
 import {
@@ -51,18 +57,32 @@ interface ArchiveModalProps {
   onClose: () => void;
 }
 
+interface PendingImportSourceMeta {
+  sourceFileName?: string;
+  sourceFolderName?: string;
+  autoSelectedFromFolder?: boolean;
+  ignoredFilesCount?: number;
+}
+
 type PendingImport =
-  | {
+  | ({
       kind: 'single_class';
       archive: SingleClassArchive;
       alreadyExists: boolean;
       summary: ArchivePreviewSummary;
-    }
-  | {
+    } & PendingImportSourceMeta)
+  | ({
       kind: 'full_backup';
       archive: FullBackupArchive;
       summary: ArchivePreviewSummary;
-    };
+    } & PendingImportSourceMeta);
+
+interface CorruptedLatestNotice {
+  folderName: string;
+  corruptedFiles: CorruptedBackupFileInfo[];
+  fallback: ResolvedFolderBackupCandidate;
+  ignoredFilesCount: number;
+}
 
 function formatDateTimeIt(iso: string | null): string {
   if (!iso) return '—';
@@ -89,9 +109,15 @@ export function ArchiveModal({
   onClose,
 }: ArchiveModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState('');
   const [importSuccess, setImportSuccess] = useState('');
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
+  const [corruptedLatest, setCorruptedLatest] =
+    useState<CorruptedLatestNotice | null>(null);
+  const [folderScanBusy, setFolderScanBusy] = useState(false);
+  const [dirPickerBlockedInContext, setDirPickerBlockedInContext] =
+    useState(false);
 
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupSuccess, setBackupSuccess] = useState<string | null>(null);
@@ -108,9 +134,16 @@ export function ArchiveModal({
     setImportError('');
     setImportSuccess('');
     setPendingImport(null);
+    setCorruptedLatest(null);
+    setFolderScanBusy(false);
     setBackupBusy(false);
     setBackupSuccess(null);
     setBackupError(null);
+
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute('webkitdirectory', '');
+      folderInputRef.current.setAttribute('directory', '');
+    }
 
     let active = true;
     void getDedicatedBackupFolderName().then((name) => {
@@ -242,6 +275,123 @@ export function ArchiveModal({
     }
   };
 
+  const setPendingFromResolvedCandidate = (
+    candidate: ResolvedFolderBackupCandidate,
+    folderName: string,
+    ignoredFilesCount: number
+  ) => {
+    const meta: PendingImportSourceMeta = {
+      sourceFileName: candidate.fileName,
+      sourceFolderName: folderName,
+      autoSelectedFromFolder: true,
+      ignoredFilesCount,
+    };
+    if (candidate.kind === 'single_class') {
+      const singleArchive = candidate.archive as SingleClassArchive;
+      const exists = storeState.classes.some(
+        (c) => c.id === singleArchive.classData.id
+      );
+      setPendingImport({
+        kind: 'single_class',
+        archive: singleArchive,
+        alreadyExists: exists,
+        summary: candidate.summary,
+        ...meta,
+      });
+    } else {
+      setPendingImport({
+        kind: 'full_backup',
+        archive: candidate.archive as FullBackupArchive,
+        summary: candidate.summary,
+        ...meta,
+      });
+    }
+  };
+
+  const applyFolderLoadResult = (result: FolderLatestBackupLoadResult) => {
+    if (result.status === 'cancelled') return;
+
+    if (result.status === 'ok') {
+      setCorruptedLatest(null);
+      setImportError('');
+      setPendingFromResolvedCandidate(
+        result.selected,
+        result.folderName,
+        result.ignoredFilesCount
+      );
+      return;
+    }
+
+    if (result.status === 'latest_corrupted_with_fallback') {
+      setPendingImport(null);
+      setImportError('');
+      setCorruptedLatest({
+        folderName: result.folderName,
+        corruptedFiles: result.corruptedFiles,
+        fallback: result.fallback,
+        ignoredFilesCount: result.ignoredFilesCount,
+      });
+      return;
+    }
+
+    if (result.status === 'security_blocked') {
+      setDirPickerBlockedInContext(true);
+      setPendingImport(null);
+      setCorruptedLatest(null);
+      if (folderInputRef.current) {
+        folderInputRef.current.click();
+      } else {
+        setImportError(
+          'Il browser limita l’accesso diretto alla cartella in questo riquadro. Riprova per usare il selettore cartella standard o scegli un singolo file (.json).'
+        );
+      }
+      return;
+    }
+
+    setPendingImport(null);
+    setCorruptedLatest(null);
+    setImportError(result.error);
+  };
+
+  const handleLoadLatestFromFolder = async () => {
+    if (folderScanBusy) return;
+    setImportError('');
+    setImportSuccess('');
+    setPendingImport(null);
+    setCorruptedLatest(null);
+
+    if (!supportsDirPicker || dirPickerBlockedInContext) {
+      folderInputRef.current?.click();
+      return;
+    }
+
+    setFolderScanBusy(true);
+    try {
+      const result = await pickAndLoadLatestBackupFromFolder();
+      applyFolderLoadResult(result);
+    } finally {
+      setFolderScanBusy(false);
+    }
+  };
+
+  const handleFolderInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setImportError('');
+    setImportSuccess('');
+    setPendingImport(null);
+    setCorruptedLatest(null);
+    setFolderScanBusy(true);
+    try {
+      const result = await loadLatestBackupFromFileList(files);
+      applyFolderLoadResult(result);
+    } finally {
+      setFolderScanBusy(false);
+    }
+  };
+
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -249,6 +399,7 @@ export function ArchiveModal({
 
     setImportError('');
     setImportSuccess('');
+    setCorruptedLatest(null);
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as unknown;
@@ -270,12 +421,14 @@ export function ArchiveModal({
           archive: validation.archive,
           alreadyExists: exists,
           summary,
+          sourceFileName: file.name,
         });
       } else {
         setPendingImport({
           kind: 'full_backup',
           archive: validation.archive,
           summary,
+          sourceFileName: file.name,
         });
       }
     } catch {
@@ -532,11 +685,19 @@ export function ArchiveModal({
           {/* Import / Restore section */}
           <section className="space-y-3 border-t border-slate-200 pt-5">
             <h3 className="text-sm font-semibold text-slate-900">
-              Importazione e ripristino da file locale (.json)
+              Caricamento e ripristino da backup locale
             </h3>
             <p className="text-xs text-slate-500">
-              Seleziona un backup completo o l’archivio di una singola classe esportato da TabScore. Prima di modificare i dati locali verranno verificati formato e integrità.
+              Seleziona la cartella locale contenente i backup di TabScore per individuare e caricare automaticamente il backup più recente, oppure scegli manualmente un singolo file (.json). Prima del ripristino verranno verificati formato e integrità.
             </p>
+
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              onChange={handleFolderInputChange}
+              className="hidden"
+            />
 
             <input
               ref={fileInputRef}
@@ -546,14 +707,31 @@ export function ArchiveModal({
               className="hidden"
             />
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100"
-            >
-              <Upload className="h-4 w-4" />
-              Seleziona file backup (.json)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={folderScanBusy}
+                onClick={() => void handleLoadLatestFromFolder()}
+                className="inline-flex min-h-10 items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-70"
+              >
+                {folderScanBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FolderOpen className="h-4 w-4" />
+                )}
+                Carica ultimo backup da cartella
+              </button>
+
+              <button
+                type="button"
+                disabled={folderScanBusy}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Oppure seleziona singolo file (.json)
+              </button>
+            </div>
 
             {importError && (
               <div className="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
@@ -567,12 +745,86 @@ export function ArchiveModal({
               </div>
             )}
 
+            {corruptedLatest && (
+              <div className="space-y-3 rounded-md border border-rose-300 bg-rose-50/80 p-4 text-sm">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="font-semibold text-rose-950">
+                      Il backup più recente nella cartella “{corruptedLatest.folderName}” non è valido o è danneggiato
+                    </div>
+                    <ul className="space-y-1 text-xs text-rose-900">
+                      {corruptedLatest.corruptedFiles.map((item) => (
+                        <li key={item.fileName} className="break-all">
+                          <span className="font-mono font-semibold">
+                            {item.fileName}
+                          </span>
+                          : {item.error}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                      <div className="font-semibold">
+                        Backup valido immediatamente precedente individuato:
+                      </div>
+                      <div className="mt-0.5 break-all font-mono text-[11px] font-medium text-slate-900">
+                        {corruptedLatest.fallback.fileName}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-700">
+                        {corruptedLatest.fallback.summary.classCount} classi ·{' '}
+                        {corruptedLatest.fallback.summary.studentCount} studenti ·{' '}
+                        {corruptedLatest.fallback.summary.plateCount} tavole ·{' '}
+                        {corruptedLatest.fallback.summary.folderCount} cartelline
+                        {corruptedLatest.fallback.summary.exportedAt
+                          ? ` · Creato il ${formatDateTimeIt(corruptedLatest.fallback.summary.exportedAt)}`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = corruptedLatest;
+                      setCorruptedLatest(null);
+                      setPendingFromResolvedCandidate(
+                        target.fallback,
+                        target.folderName,
+                        target.ignoredFilesCount
+                      );
+                    }}
+                    className="rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800"
+                  >
+                    Carica backup valido precedente
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCorruptedLatest(null)}
+                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Annulla
+                  </button>
+                </div>
+              </div>
+            )}
+
             {pendingImport && pendingImport.kind === 'single_class' && (
               <div className="space-y-3 rounded-md border border-blue-200 bg-blue-50/70 p-4 text-sm">
                 <div>
                   <div className="font-semibold text-slate-900">
                     Archivio classe verificato: {pendingImport.archive.classData.name}
                   </div>
+                  {pendingImport.sourceFileName && (
+                    <div className="mt-0.5 break-all text-[11px] text-blue-900">
+                      {pendingImport.autoSelectedFromFolder
+                        ? `Backup più recente individuato automaticamente in "${pendingImport.sourceFolderName}": `
+                        : 'File selezionato: '}
+                      <span className="font-mono font-semibold">
+                        {pendingImport.sourceFileName}
+                      </span>
+                    </div>
+                  )}
                   <div className="mt-0.5 text-xs text-slate-600">
                     {pendingImport.summary.studentCount} studenti ·{' '}
                     {pendingImport.summary.plateCount} tavole ·{' '}
@@ -630,6 +882,16 @@ export function ArchiveModal({
                   <div className="font-semibold text-slate-900">
                     Ripristino backup completo verificato ({pendingImport.summary.classCount} classi)
                   </div>
+                  {pendingImport.sourceFileName && (
+                    <div className="mt-0.5 break-all text-[11px] text-amber-950">
+                      {pendingImport.autoSelectedFromFolder
+                        ? `Backup più recente individuato automaticamente in "${pendingImport.sourceFolderName}": `
+                        : 'File selezionato: '}
+                      <span className="font-mono font-semibold">
+                        {pendingImport.sourceFileName}
+                      </span>
+                    </div>
+                  )}
                   <div className="mt-0.5 text-xs text-slate-700">
                     {pendingImport.summary.studentCount} studenti ·{' '}
                     {pendingImport.summary.plateCount} tavole ·{' '}

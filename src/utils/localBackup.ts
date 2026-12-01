@@ -22,6 +22,7 @@ import {
   exportSingleClassJson,
   STORE_VERSION,
   triggerJsonDownload,
+  validateImportedArchive,
 } from './storage';
 
 interface FileSystemPermissionDescriptor {
@@ -140,6 +141,84 @@ export interface ArchivePreviewSummary {
   attachmentCount: number;
   exportedAt: string | null;
 }
+
+export interface ParsedBackupFileTimestamp {
+  timestampMs: number;
+  hasTime: boolean;
+  hasSeconds: boolean;
+  sequence: number;
+  isoDateTime: string;
+}
+
+export interface FolderBackupReadableEntry {
+  name: string;
+  lastModified: number;
+  sizeBytes: number;
+  readText: () => Promise<string>;
+}
+
+export interface CorruptedBackupFileInfo {
+  fileName: string;
+  lastModified: number;
+  error: string;
+}
+
+export interface ResolvedFolderBackupCandidate {
+  fileName: string;
+  lastModified: number;
+  sizeBytes: number;
+  timestampSource: 'filename' | 'lastModified';
+  detectedTimestampIso: string | null;
+  kind: 'full_backup' | 'single_class';
+  archive: FullBackupArchive | SingleClassArchive;
+  summary: ArchivePreviewSummary;
+}
+
+export type FolderLatestBackupLoadResult =
+  | {
+      status: 'ok';
+      folderName: string;
+      selected: ResolvedFolderBackupCandidate;
+      ignoredFilesCount: number;
+      scannedJsonFilesCount: number;
+    }
+  | {
+      status: 'latest_corrupted_with_fallback';
+      folderName: string;
+      corruptedFiles: CorruptedBackupFileInfo[];
+      fallback: ResolvedFolderBackupCandidate;
+      ignoredFilesCount: number;
+      scannedJsonFilesCount: number;
+    }
+  | {
+      status: 'empty_folder';
+      folderName: string;
+      error: string;
+    }
+  | {
+      status: 'no_valid_backups';
+      folderName: string;
+      ignoredFilesCount: number;
+      error: string;
+    }
+  | {
+      status: 'all_corrupted';
+      folderName: string;
+      corruptedFiles: CorruptedBackupFileInfo[];
+      ignoredFilesCount: number;
+      error: string;
+    }
+  | {
+      status: 'cancelled';
+    }
+  | {
+      status: 'security_blocked';
+      error: string;
+    }
+  | {
+      status: 'error';
+      error: string;
+    };
 
 export function isDirectoryPickerSupported(): boolean {
   return (
@@ -780,11 +859,8 @@ export async function inspectLocalBackupFolder(options?: {
       }
     }
 
-    // Sort newest first; prefer exact timestamp order then name descending
-    rawEntries.sort(
-      (a, b) =>
-        b.lastModified - a.lastModified || b.name.localeCompare(a.name, 'it')
-    );
+    // Sort newest first using filename date/time first, then sequence and file lastModified
+    rawEntries.sort(compareBackupFileEntriesNewestFirst);
 
     // Highlight exact last backup file when present in this directory, otherwise newest .json backup
     const exactLastName =
@@ -1025,4 +1101,567 @@ export function summarizeArchiveForConfirmation(
     attachmentCount,
     exportedAt: typeof archive.exportedAt === 'string' ? archive.exportedAt : null,
   };
+}
+
+/**
+ * Checks whether a filename follows a known TabScore backup naming convention
+ * (case-insensitive `.json`), including:
+ * - `BACKUP_TabScore_AAAA-MM-GG_HH-MM-SS.json`
+ * - `backup-tabscore-AAAA-MM-GG_HH-MM.json` (and `_2.json` sequence suffix)
+ * - `registro_<classe>_AAAA-MM-GG.json`
+ */
+export function isTabScoreBackupFileName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  if (!lower.endsWith('.json')) return false;
+  return (
+    /^backup[-_ ]tabscore(?:[-_ ].*)?\.json$/.test(lower) ||
+    /^tabscore[-_ ]backup(?:[-_ ].*)?\.json$/.test(lower) ||
+    /^registro_.*\.json$/.test(lower)
+  );
+}
+
+function buildValidatedLocalDate(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): Date | null {
+  if (
+    year < 2000 ||
+    year > 2199 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const d = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day ||
+    d.getHours() !== hour ||
+    d.getMinutes() !== minute ||
+    d.getSeconds() !== second
+  ) {
+    return null;
+  }
+  return d;
+}
+
+/**
+ * Extracts and validates the date/time encoded inside a TabScore backup
+ * filename. Supports `BACKUP_TabScore_AAAA-MM-GG_HH-MM-SS.json`,
+ * `backup-tabscore-AAAA-MM-GG_HH-MM.json`, optional progressive suffixes
+ * (`_2`, `_3`), and date-only backup names (`AAAA-MM-GG`).
+ */
+export function parseBackupTimestampFromFileName(
+  fileName: string
+): ParsedBackupFileTimestamp | null {
+  const trimmed = fileName.trim();
+  if (!trimmed.toLowerCase().endsWith('.json')) return null;
+
+  const baseName = trimmed.slice(0, -5);
+
+  const dateTimeMatch = baseName.match(
+    /(?:^|[-_ ])(\d{4})-(\d{2})-(\d{2})[_T-](\d{2})-(\d{2})(?:-(\d{2}))?(?:_(\d{1,3}))?$/
+  );
+  if (dateTimeMatch) {
+    const year = Number(dateTimeMatch[1]);
+    const month = Number(dateTimeMatch[2]);
+    const day = Number(dateTimeMatch[3]);
+    const hour = Number(dateTimeMatch[4]);
+    const minute = Number(dateTimeMatch[5]);
+    const hasSeconds = typeof dateTimeMatch[6] === 'string';
+    const second = hasSeconds ? Number(dateTimeMatch[6]) : 0;
+    const sequence = dateTimeMatch[7] ? Number(dateTimeMatch[7]) : 1;
+
+    const d = buildValidatedLocalDate(year, month, day, hour, minute, second);
+    if (!d) return null;
+    return {
+      timestampMs: d.getTime(),
+      hasTime: true,
+      hasSeconds,
+      sequence: Number.isFinite(sequence) && sequence > 0 ? sequence : 1,
+      isoDateTime: d.toISOString(),
+    };
+  }
+
+  const dateOnlyMatch = baseName.match(
+    /(?:^|[-_ ])(\d{4})-(\d{2})-(\d{2})(?:_(\d{1,3}))?$/
+  );
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    const sequence = dateOnlyMatch[4] ? Number(dateOnlyMatch[4]) : 1;
+
+    const d = buildValidatedLocalDate(year, month, day, 0, 0, 0);
+    if (!d) return null;
+    return {
+      timestampMs: d.getTime(),
+      hasTime: false,
+      hasSeconds: false,
+      sequence: Number.isFinite(sequence) && sequence > 0 ? sequence : 1,
+      isoDateTime: d.toISOString(),
+    };
+  }
+
+  return null;
+}
+
+function getEffectiveFileRecencyKey(entry: {
+  name: string;
+  lastModified: number;
+}): {
+  effectiveMs: number;
+  timestampSource: 'filename' | 'lastModified';
+  sequence: number;
+  hasTime: boolean;
+  hasSeconds: boolean;
+  safeLastModified: number;
+} {
+  const parsed = parseBackupTimestampFromFileName(entry.name);
+  const safeLastModified =
+    Number.isFinite(entry.lastModified) && entry.lastModified > 0
+      ? entry.lastModified
+      : 0;
+
+  if (parsed && parsed.hasTime) {
+    return {
+      effectiveMs: parsed.timestampMs,
+      timestampSource: 'filename',
+      sequence: parsed.sequence,
+      hasTime: true,
+      hasSeconds: parsed.hasSeconds,
+      safeLastModified,
+    };
+  }
+
+  if (safeLastModified > 0) {
+    return {
+      effectiveMs: safeLastModified,
+      timestampSource: 'lastModified',
+      sequence: parsed?.sequence ?? 1,
+      hasTime: false,
+      hasSeconds: false,
+      safeLastModified,
+    };
+  }
+
+  if (parsed) {
+    return {
+      effectiveMs: parsed.timestampMs,
+      timestampSource: 'filename',
+      sequence: parsed.sequence,
+      hasTime: false,
+      hasSeconds: false,
+      safeLastModified: 0,
+    };
+  }
+
+  return {
+    effectiveMs: 0,
+    timestampSource: 'lastModified',
+    sequence: 1,
+    hasTime: false,
+    hasSeconds: false,
+    safeLastModified: 0,
+  };
+}
+
+/**
+ * Compares two backup file entries so the most recent individual backup comes
+ * first. Never uses folder creation/modification timestamps: relies first on
+ * the timestamp encoded in the filename, then sequence suffix, then file
+ * `lastModified`, then filename descending.
+ */
+export function compareBackupFileEntriesNewestFirst(
+  a: { name: string; lastModified: number },
+  b: { name: string; lastModified: number }
+): number {
+  const keyA = getEffectiveFileRecencyKey(a);
+  const keyB = getEffectiveFileRecencyKey(b);
+
+  if (keyB.effectiveMs !== keyA.effectiveMs) {
+    return keyB.effectiveMs - keyA.effectiveMs;
+  }
+  if (keyB.sequence !== keyA.sequence) {
+    return keyB.sequence - keyA.sequence;
+  }
+  if (keyB.safeLastModified !== keyA.safeLastModified) {
+    return keyB.safeLastModified - keyA.safeLastModified;
+  }
+  if (keyB.hasSeconds !== keyA.hasSeconds) {
+    return keyB.hasSeconds ? 1 : -1;
+  }
+  if (keyB.hasTime !== keyA.hasTime) {
+    return keyB.hasTime ? 1 : -1;
+  }
+  return b.name.localeCompare(a.name, 'it');
+}
+
+function looksLikeTabScoreArchiveObject(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.archiveType === 'full_backup' ||
+    obj.archiveType === 'single_class' ||
+    obj.app === 'TabScore'
+  );
+}
+
+/**
+ * Core deterministic resolver for automatic latest-backup loading from a local
+ * folder. Scans individual file entries (never folder metadata), ignores
+ * non-pertinent files, orders candidates newest-first by filename timestamp
+ * (with `lastModified` fallback/tie-breaker), and validates using the existing
+ * `validateImportedArchive` pipeline.
+ *
+ * If the newest TabScore backup(s) are corrupted or invalid, reports them and
+ * locates the immediately preceding valid backup so the user can load it safely.
+ */
+export async function resolveLatestBackupFromEntries(
+  entries: FolderBackupReadableEntry[],
+  folderName: string,
+  extraIgnoredCount = 0
+): Promise<FolderLatestBackupLoadResult> {
+  const safeFolderName = folderName.trim() || 'Cartella selezionata';
+  const totalTopLevelItems = entries.length + extraIgnoredCount;
+
+  if (totalTopLevelItems === 0) {
+    return {
+      status: 'empty_folder',
+      folderName: safeFolderName,
+      error: `La cartella "${safeFolderName}" è vuota: nessun backup disponibile.`,
+    };
+  }
+
+  let ignoredFilesCount = extraIgnoredCount;
+  const jsonCandidates: FolderBackupReadableEntry[] = [];
+
+  for (const entry of entries) {
+    if (!entry.name.toLowerCase().endsWith('.json')) {
+      ignoredFilesCount += 1;
+      continue;
+    }
+    jsonCandidates.push(entry);
+  }
+
+  if (jsonCandidates.length === 0) {
+    return {
+      status: 'no_valid_backups',
+      folderName: safeFolderName,
+      ignoredFilesCount,
+      error: `Nessun backup valido di TabScore trovato nella cartella "${safeFolderName}". I file di altro tipo (${ignoredFilesCount}) sono stati ignorati.`,
+    };
+  }
+
+  const orderedJson = [...jsonCandidates].sort(
+    compareBackupFileEntriesNewestFirst
+  );
+
+  const corruptedFiles: CorruptedBackupFileInfo[] = [];
+  let scannedJsonFilesCount = 0;
+
+  for (const entry of orderedJson) {
+    scannedJsonFilesCount += 1;
+    const namedLikeBackup = isTabScoreBackupFileName(entry.name);
+
+    let text: string;
+    try {
+      text = await entry.readText();
+    } catch {
+      if (namedLikeBackup) {
+        corruptedFiles.push({
+          fileName: entry.name,
+          lastModified: entry.lastModified,
+          error: 'Impossibile leggere il contenuto del file di backup.',
+        });
+      } else {
+        ignoredFilesCount += 1;
+      }
+      continue;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      if (namedLikeBackup) {
+        corruptedFiles.push({
+          fileName: entry.name,
+          lastModified: entry.lastModified,
+          error:
+            'File JSON danneggiato o incompleto (errore di sintassi JSON).',
+        });
+      } else {
+        ignoredFilesCount += 1;
+      }
+      continue;
+    }
+
+    const validation = validateImportedArchive(parsed);
+    if (!validation.ok) {
+      if (namedLikeBackup || looksLikeTabScoreArchiveObject(parsed)) {
+        corruptedFiles.push({
+          fileName: entry.name,
+          lastModified: entry.lastModified,
+          error: validation.error,
+        });
+      } else {
+        ignoredFilesCount += 1;
+      }
+      continue;
+    }
+
+    const recency = getEffectiveFileRecencyKey(entry);
+    const detectedTimestampIso =
+      recency.effectiveMs > 0
+        ? new Date(recency.effectiveMs).toISOString()
+        : null;
+
+    const candidate: ResolvedFolderBackupCandidate = {
+      fileName: entry.name,
+      lastModified: entry.lastModified,
+      sizeBytes: entry.sizeBytes,
+      timestampSource: recency.timestampSource,
+      detectedTimestampIso,
+      kind: validation.kind,
+      archive: validation.archive,
+      summary: summarizeArchiveForConfirmation(validation.archive),
+    };
+
+    if (corruptedFiles.length > 0) {
+      return {
+        status: 'latest_corrupted_with_fallback',
+        folderName: safeFolderName,
+        corruptedFiles,
+        fallback: candidate,
+        ignoredFilesCount,
+        scannedJsonFilesCount,
+      };
+    }
+
+    return {
+      status: 'ok',
+      folderName: safeFolderName,
+      selected: candidate,
+      ignoredFilesCount,
+      scannedJsonFilesCount,
+    };
+  }
+
+  if (corruptedFiles.length > 0) {
+    const newestCorrupted = corruptedFiles[0];
+    return {
+      status: 'all_corrupted',
+      folderName: safeFolderName,
+      corruptedFiles,
+      ignoredFilesCount,
+      error:
+        corruptedFiles.length === 1
+          ? `Il backup "${newestCorrupted.fileName}" risulta danneggiato o non valido (${newestCorrupted.error}) e non sono presenti altri backup validi nella cartella "${safeFolderName}".`
+          : `Tutti i ${corruptedFiles.length} file di backup individuati nella cartella "${safeFolderName}" risultano danneggiati o non validi. Nessun backup ripristinabile disponibile.`,
+    };
+  }
+
+  return {
+    status: 'no_valid_backups',
+    folderName: safeFolderName,
+    ignoredFilesCount,
+    error: `Nessun backup valido di TabScore trovato nella cartella "${safeFolderName}". I file non compatibili (${ignoredFilesCount}) sono stati ignorati.`,
+  };
+}
+
+/**
+ * Prompts the user to select a local folder (read-only) via File System Access
+ * API, then automatically identifies, validates, and returns the most recent
+ * TabScore backup inside it without asking the user to pick an individual file.
+ */
+export async function pickAndLoadLatestBackupFromFolder(): Promise<FolderLatestBackupLoadResult> {
+  if (!isDirectoryPickerSupported()) {
+    return {
+      status: 'error',
+      error:
+        'Questo browser non supporta la selezione diretta della cartella tramite File System Access API.',
+    };
+  }
+
+  const savedDir = await getSavedBackupDirectoryHandle();
+
+  let dirHandle: FileSystemDirectoryHandle;
+  try {
+    const picker = (window as FileSystemWindow).showDirectoryPicker!;
+    dirHandle = await picker({
+      id: 'tabscore-load-backup-folder',
+      mode: 'read',
+      startIn: savedDir?.handle ?? 'documents',
+    });
+  } catch (err) {
+    if (isUserAbortError(err)) {
+      return { status: 'cancelled' };
+    }
+    if (isSecurityContextError(err)) {
+      return {
+        status: 'security_blocked',
+        error:
+          'Il browser blocca l’accesso diretto alla cartella in questo riquadro.',
+      };
+    }
+    return {
+      status: 'error',
+      error: `Impossibile aprire la cartella selezionata (${describeFsError(err)}).`,
+    };
+  }
+
+  const folderName = dirHandle.name || 'Cartella backup';
+
+  try {
+    const granted = await ensureDirectoryReadPermission(dirHandle, true);
+    if (!granted) {
+      return {
+        status: 'error',
+        error: `Permesso di lettura negato per la cartella "${folderName}".`,
+      };
+    }
+
+    const ext = dirHandle as ExtendedDirectoryHandle;
+    const iterator =
+      typeof ext.values === 'function'
+        ? ext.values()
+        : typeof ext.entries === 'function'
+        ? (async function* () {
+            for await (const [, h] of ext.entries!()) {
+              yield h;
+            }
+          })()
+        : null;
+
+    if (!iterator) {
+      return {
+        status: 'error',
+        error:
+          'Questo browser non consente di elencare i file nella cartella selezionata.',
+      };
+    }
+
+    const entries: FolderBackupReadableEntry[] = [];
+    let ignoredSubdirs = 0;
+
+    for await (const handle of iterator) {
+      if (handle.kind !== 'file') {
+        ignoredSubdirs += 1;
+        continue;
+      }
+
+      if (!handle.name.toLowerCase().endsWith('.json')) {
+        // Track non-JSON files without reading their contents
+        entries.push({
+          name: handle.name,
+          lastModified: 0,
+          sizeBytes: 0,
+          readText: async () => '',
+        });
+        continue;
+      }
+
+      try {
+        const fileHandle = handle as FileSystemFileHandle;
+        const file = await fileHandle.getFile();
+        entries.push({
+          name: handle.name,
+          lastModified: file.lastModified,
+          sizeBytes: file.size,
+          readText: () => file.text(),
+        });
+      } catch {
+        // Keep unreadable TabScore-named JSON so corruption reporting catches it
+        entries.push({
+          name: handle.name,
+          lastModified: 0,
+          sizeBytes: 0,
+          readText: async () => {
+            throw new Error('File non leggibile');
+          },
+        });
+      }
+    }
+
+    return resolveLatestBackupFromEntries(entries, folderName, ignoredSubdirs);
+  } catch (err) {
+    if (isUserAbortError(err)) {
+      return { status: 'cancelled' };
+    }
+    if (isSecurityContextError(err)) {
+      return {
+        status: 'security_blocked',
+        error:
+          'Accesso alla cartella bloccato dal contesto di sicurezza del browser.',
+      };
+    }
+    return {
+      status: 'error',
+      error: `Errore durante la lettura della cartella "${folderName}": ${describeFsError(err)}.`,
+    };
+  }
+}
+
+/**
+ * Fallback folder loader using standard `<input type="file" webkitdirectory>`
+ * FileList for browsers without `showDirectoryPicker` or iframe-restricted
+ * contexts. Inspects only direct top-level files of the chosen folder.
+ */
+export async function loadLatestBackupFromFileList(
+  fileList: FileList | File[]
+): Promise<FolderLatestBackupLoadResult> {
+  const files = Array.from(fileList);
+  if (files.length === 0) {
+    return {
+      status: 'empty_folder',
+      folderName: 'Cartella selezionata',
+      error: 'La cartella selezionata è vuota: nessun backup disponibile.',
+    };
+  }
+
+  let folderName = 'Cartella selezionata';
+  const entries: FolderBackupReadableEntry[] = [];
+  let ignoredNestedCount = 0;
+
+  for (const file of files) {
+    const relPath =
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const segments = relPath ? relPath.split('/').filter(Boolean) : [];
+    if (segments.length >= 2 && folderName === 'Cartella selezionata') {
+      folderName = segments[0];
+    }
+    // Ignore files inside nested subdirectories (keep only direct children of chosen folder)
+    if (segments.length > 2) {
+      ignoredNestedCount += 1;
+      continue;
+    }
+
+    entries.push({
+      name: file.name,
+      lastModified: file.lastModified,
+      sizeBytes: file.size,
+      readText: () => file.text(),
+    });
+  }
+
+  return resolveLatestBackupFromEntries(
+    entries,
+    folderName,
+    ignoredNestedCount
+  );
 }
