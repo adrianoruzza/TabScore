@@ -45,7 +45,9 @@ import {
   flushUiSessionNow,
   getClassUiSession,
   updateClassUiSession,
+  type GradeInputMode,
 } from '../utils/uiSessionState';
+import { GradeSliderPicker } from './GradeSliderPicker';
 import { PlateImageViewerModal } from './PlateImageViewerModal';
 import { RapidGradePicker } from './RapidGradePicker';
 
@@ -62,6 +64,7 @@ interface MobilePlateViewProps {
     patch: Partial<PlateEvaluation> & { explicitWasNo?: boolean }
   ) => void;
   onOpenFolderStudent: (studentId: string, folder: FolderDelivery) => void;
+  gradeInputMode?: GradeInputMode;
 }
 
 const STATUS_CODES: PlateStatus[] = ['SI', 'NO', 'ASS', 'WIP'];
@@ -77,6 +80,7 @@ export function MobilePlateView({
   onOpenFolderStats,
   onUpdateCell,
   onOpenFolderStudent,
+  gradeInputMode = 'buttons',
 }: MobilePlateViewProps) {
   const orderedPlates = useMemo(
     () => sortPlates(classData.plates),
@@ -586,30 +590,49 @@ export function MobilePlateView({
                     );
                   })}
 
-                  <button
-                    type="button"
-                    aria-label={`Voto per ${fullName}`}
-                    onClick={() =>
-                      setMobileGradeTarget({
-                        studentId: stu.id,
-                        studentName: fullName,
-                        plateId: activePlate.id,
-                        currentGrade: cell.grade,
-                      })
-                    }
-                    style={
-                      cell.grade !== null
-                        ? getGradeColorStyle(cell.grade, { includeBorder: true })
-                        : undefined
-                    }
-                    className={`h-8 min-w-[48px] rounded border px-2 font-mono text-sm font-bold tabular-nums ${
-                      cell.grade !== null
-                        ? 'hover:brightness-95'
-                        : 'border-sky-200 bg-sky-50 text-slate-400'
-                    }`}
-                  >
-                    <span>{formatGradeLabel(cell.grade)}</span>
-                  </button>
+                  {(() => {
+                    const isNoHatchedGradeCell =
+                      cell.status === 'NO' && cell.grade === null;
+                    return (
+                      <button
+                        type="button"
+                        data-no-hatch={isNoHatchedGradeCell ? 'true' : undefined}
+                        aria-label={
+                          isNoHatchedGradeCell
+                            ? `Voto per ${fullName} (tavola non consegnata NO, clicca per assegnare voto e passare a SI*)`
+                            : `Voto per ${fullName}`
+                        }
+                        onClick={() =>
+                          setMobileGradeTarget({
+                            studentId: stu.id,
+                            studentName: fullName,
+                            plateId: activePlate.id,
+                            currentGrade: cell.grade,
+                          })
+                        }
+                        style={
+                          cell.grade !== null
+                            ? getGradeColorStyle(cell.grade, {
+                                includeBorder: true,
+                              })
+                            : undefined
+                        }
+                        className={`h-8 min-w-[48px] rounded border px-2 font-mono text-sm font-bold tabular-nums ${
+                          cell.grade !== null
+                            ? 'hover:brightness-95'
+                            : isNoHatchedGradeCell
+                            ? 'grade-cell-no-hatch border-violet-200/90 hover:brightness-[0.98]'
+                            : 'border-sky-200 bg-sky-50 text-slate-400'
+                        }`}
+                      >
+                        {isNoHatchedGradeCell ? (
+                          <span className="sr-only">Non consegnata</span>
+                        ) : (
+                          <span>{formatGradeLabel(cell.grade)}</span>
+                        )}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -772,7 +795,9 @@ export function MobilePlateView({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-xs rounded-lg border border-slate-300 bg-white p-3.5 shadow-2xl"
+              className={`w-full rounded-lg border border-slate-300 bg-white p-3.5 shadow-2xl ${
+                gradeInputMode === 'slider' ? 'max-w-sm' : 'max-w-xs'
+              }`}
             >
               <div className="mb-2.5 flex items-start justify-between gap-2 border-b border-slate-200 pb-2">
                 <div className="min-w-0">
@@ -795,18 +820,33 @@ export function MobilePlateView({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <RapidGradePicker
-                currentGrade={mobileGradeTarget.currentGrade}
-                onSelect={(grade) => {
-                  onUpdateCell(
-                    mobileGradeTarget.studentId,
-                    mobileGradeTarget.plateId,
-                    { grade }
-                  );
-                  setMobileGradeTarget(null);
-                }}
-                onCancel={() => setMobileGradeTarget(null)}
-              />
+              {gradeInputMode === 'slider' ? (
+                <GradeSliderPicker
+                  currentGrade={mobileGradeTarget.currentGrade}
+                  onSelect={(grade) => {
+                    onUpdateCell(
+                      mobileGradeTarget.studentId,
+                      mobileGradeTarget.plateId,
+                      { grade }
+                    );
+                    setMobileGradeTarget(null);
+                  }}
+                  onCancel={() => setMobileGradeTarget(null)}
+                />
+              ) : (
+                <RapidGradePicker
+                  currentGrade={mobileGradeTarget.currentGrade}
+                  onSelect={(grade) => {
+                    onUpdateCell(
+                      mobileGradeTarget.studentId,
+                      mobileGradeTarget.plateId,
+                      { grade }
+                    );
+                    setMobileGradeTarget(null);
+                  }}
+                  onCancel={() => setMobileGradeTarget(null)}
+                />
+              )}
             </div>
           </div>,
           document.body

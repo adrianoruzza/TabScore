@@ -65,6 +65,7 @@ import {
   loadUiSession,
   reconcileUiSessionWithClasses,
   updateUiSession,
+  type GradeInputMode,
   type RestorableUiPanel,
 } from './utils/uiSessionState';
 
@@ -97,6 +98,15 @@ export default function App() {
   const [mobileMode, setMobileMode] = useState<'table' | 'cards'>(
     () => loadUiSession().mobileMode
   );
+  const [gradeInputMode, setGradeInputMode] = useState<GradeInputMode>(
+    () => loadUiSession().gradeInputMode
+  );
+
+  const handleChangeGradeInputMode = useCallback((mode: GradeInputMode) => {
+    setGradeInputMode(mode);
+    updateUiSession((prev) => ({ ...prev, gradeInputMode: mode }));
+    flushUiSessionNow();
+  }, []);
 
   // Quick Floppy Backup state & toast notification
   const [isQuickBackingUp, setIsQuickBackingUp] = useState(false);
@@ -1612,6 +1622,7 @@ export default function App() {
                   onOpenFolderStudent={(studentId, folder) =>
                     setActiveFolderCell({ studentId, folderId: folder.id })
                   }
+                  gradeInputMode={gradeInputMode}
                 />
               </div>
             )}
@@ -1641,6 +1652,7 @@ export default function App() {
                 onUpdateCell={handleUpdateCell}
                 onUpdateFolderStudentRecord={handleUpdateFolderStudentRecord}
                 onOpenFolderStudent={handleOpenFolderStudent}
+                gradeInputMode={gradeInputMode}
                 suppressKeyboardShortcuts={
                   isEditingBusy ||
                   Boolean(
@@ -1826,6 +1838,8 @@ export default function App() {
       <ClassSettingsModal
         open={settingsOpen}
         classData={activeClass}
+        gradeInputMode={gradeInputMode}
+        onChangeGradeInputMode={handleChangeGradeInputMode}
         onSave={(settings) => {
           if (activeClass) {
             store.updateClassSettings(activeClass.id, settings);

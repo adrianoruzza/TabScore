@@ -16,6 +16,7 @@ const APP_ZOOM_DEFAULT = 1;
 export type ActiveAppSection = 'gradebook' | 'data';
 export type MobileViewMode = 'table' | 'cards';
 export type ClassStatsTabId = 'panoramica' | 'tavole' | 'studenti';
+export type GradeInputMode = 'buttons' | 'slider';
 
 export type RestorableUiPanel =
   | {
@@ -59,6 +60,7 @@ export interface UiSessionState {
   activeClassId: string | null;
   activeSection: ActiveAppSection;
   mobileMode: MobileViewMode;
+  gradeInputMode: GradeInputMode;
   zoom: number;
   dataFilter: {
     yearLevel: YearFilterValue;
@@ -142,6 +144,7 @@ export function createDefaultUiSession(): UiSessionState {
     activeClassId: null,
     activeSection: 'gradebook',
     mobileMode: 'table',
+    gradeInputMode: 'buttons',
     zoom: APP_ZOOM_DEFAULT,
     dataFilter: {
       yearLevel: 'all',
@@ -267,6 +270,8 @@ export function sanitizeUiSession(raw: unknown): UiSessionState {
     src.activeSection === 'data' ? 'data' : 'gradebook';
   const mobileMode: MobileViewMode =
     src.mobileMode === 'cards' ? 'cards' : 'table';
+  const gradeInputMode: GradeInputMode =
+    src.gradeInputMode === 'slider' ? 'slider' : 'buttons';
 
   const rawDataFilter =
     src.dataFilter && typeof src.dataFilter === 'object'
@@ -311,6 +316,7 @@ export function sanitizeUiSession(raw: unknown): UiSessionState {
     activeClassId: sanitizeNonEmptyString(src.activeClassId),
     activeSection,
     mobileMode,
+    gradeInputMode,
     zoom: clampZoomValue(src.zoom),
     dataFilter,
     dataScrollTop: sanitizeScrollNumber(src.dataScrollTop),

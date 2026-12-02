@@ -3,12 +3,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PlateEvaluation, PlateStatus } from '../types/gradebook';
 import { STATUS_META } from '../utils/calculations';
+import type { GradeInputMode } from '../utils/uiSessionState';
+import { GradeSliderPicker } from './GradeSliderPicker';
 import { RapidGradePicker } from './RapidGradePicker';
 
 export type CellPopoverCloseReason = 'select' | 'cancel' | 'outside' | 'escape';
 
 interface CellPopoverProps {
   mode: 'status' | 'grade';
+  gradeInputMode?: GradeInputMode;
   anchorRect: DOMRect;
   studentName: string;
   plateNumber: number;
@@ -22,6 +25,7 @@ const STATUS_ORDER: PlateStatus[] = ['SI', 'NO', 'ASS', 'WIP'];
 
 export function CellPopover({
   mode,
+  gradeInputMode = 'buttons',
   anchorRect,
   studentName,
   plateNumber,
@@ -59,7 +63,7 @@ export function CellPopover({
     }
 
     setPos({ top, left });
-  }, [anchorRect, activeMode]);
+  }, [anchorRect, activeMode, gradeInputMode]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -111,7 +115,11 @@ export function CellPopover({
       style={{ top: pos.top, left: pos.left }}
       onClick={(e) => e.stopPropagation()}
       className={`fixed z-50 rounded-lg border border-slate-300 bg-white p-3 shadow-2xl ${
-        activeMode === 'status' ? 'w-[276px]' : 'w-[304px]'
+        activeMode === 'status'
+          ? 'w-[276px]'
+          : gradeInputMode === 'slider'
+          ? 'w-[336px]'
+          : 'w-[304px]'
       }`}
       role="dialog"
       aria-label={`${activeMode === 'status' ? 'Stato' : 'Voto'} Tavola ${plateNumber} per ${studentName}`}
@@ -274,14 +282,25 @@ export function CellPopover({
             </div>
           </div>
 
-          <RapidGradePicker
-            currentGrade={evaluation.grade}
-            onSelect={(grade) => {
-              onChange({ grade });
-              onClose('select');
-            }}
-            onCancel={() => onClose('cancel')}
-          />
+          {gradeInputMode === 'slider' ? (
+            <GradeSliderPicker
+              currentGrade={evaluation.grade}
+              onSelect={(grade) => {
+                onChange({ grade });
+                onClose('select');
+              }}
+              onCancel={() => onClose('cancel')}
+            />
+          ) : (
+            <RapidGradePicker
+              currentGrade={evaluation.grade}
+              onSelect={(grade) => {
+                onChange({ grade });
+                onClose('select');
+              }}
+              onCancel={() => onClose('cancel')}
+            />
+          )}
         </div>
       )}
     </div>

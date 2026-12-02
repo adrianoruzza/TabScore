@@ -40,3 +40,16 @@
 .grade-grid-scroll::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* Technical 45° light-violet diagonal hatching for non-delivered (NO) plate grade cells */
+.grade-cell-no-hatch {
+  background-color: #ffffff;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(167, 139, 250, 0.34) 0px,
+    rgba(167, 139, 250, 0.34) 1px,
+    transparent 1px,
+    transparent 6px
+  );
+}
+

@@ -24,6 +24,7 @@ import {
   formatPlateInterval,
   sortPlates,
 } from '../utils/calculations';
+import { computeNextCellEvaluation } from '../utils/gradeScale';
 import { pickNextDistinctClassColorId } from '../utils/classColors';
 import {
   flushArchiveEmergencySync,
@@ -2378,38 +2379,22 @@ export function useGradebookStore() {
         if (!target || !stu || !plate) return prev;
 
         const prevCell = target.evaluations[studentId]?.[plateId] ?? EMPTY_EVALUATION;
+        const nextCell = computeNextCellEvaluation(prevCell, patch);
+        const { status: nextStatus, grade: nextGrade, wasNo: nextWasNo } = nextCell;
 
-        const nextStatus: PlateStatus | null =
-          patch.status !== undefined ? patch.status : prevCell.status;
-        const nextGrade: number | null =
-          patch.grade !== undefined ? patch.grade : prevCell.grade;
-
-        let nextWasNo = prevCell.wasNo;
-        if (patch.explicitWasNo !== undefined) {
-          nextWasNo = patch.explicitWasNo;
-        } else if (patch.status !== undefined) {
-          if (patch.status === 'NO') {
-            nextWasNo = true;
-          } else if (patch.status === 'SI') {
-            // When recovering from NO -> SI, keep wasNo = true so the NO penalty persists
-            // while removing the "missing at final delivery" penalty.
-            // When recovering from ASS -> SI or WIP -> SI, wasNo stays false.
-            nextWasNo = prevCell.wasNo;
-          } else {
-            // ASS, WIP, or null must never carry any NO penalty.
-            nextWasNo = false;
-          }
-        }
-
-        const nextCell: PlateEvaluation = {
-          status: nextStatus,
-          grade: nextGrade,
-          wasNo: nextWasNo,
+        const formatStatusForLog = (
+          st: PlateStatus | null,
+          wasNoFlag: boolean
+        ): string => {
+          if (st === 'SI' && wasNoFlag) return 'SI*';
+          return st ?? '—';
         };
 
         const changes: string[] = [];
-        if (nextStatus !== prevCell.status) {
-          changes.push(`Stato: ${prevCell.status ?? '—'} → ${nextStatus ?? '—'}`);
+        if (nextStatus !== prevCell.status || (nextStatus === 'SI' && prevCell.status === 'SI' && nextWasNo !== prevCell.wasNo)) {
+          changes.push(
+            `Stato: ${formatStatusForLog(prevCell.status, prevCell.wasNo)} → ${formatStatusForLog(nextStatus, nextWasNo)}`
+          );
         }
         if (nextGrade !== prevCell.grade) {
           changes.push(

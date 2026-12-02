@@ -1,6 +1,8 @@
 import { Lock, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { GradeInputMode } from '../utils/uiSessionState';
+import { GradeSliderPicker } from './GradeSliderPicker';
 import { RapidGradePicker } from './RapidGradePicker';
 
 interface FolderGradePopoverProps {
@@ -11,6 +13,7 @@ interface FolderGradePopoverProps {
   suggestedGrade: number | null;
   isManualOverride?: boolean;
   isLocked: boolean;
+  gradeInputMode?: GradeInputMode;
   onSelectGrade: (grade: number | null) => void;
   onOpenDetail: () => void;
   onClose: () => void;
@@ -24,6 +27,7 @@ export function FolderGradePopover({
   suggestedGrade,
   isManualOverride = false,
   isLocked,
+  gradeInputMode = 'buttons',
   onSelectGrade,
   onOpenDetail,
   onClose,
@@ -52,7 +56,7 @@ export function FolderGradePopover({
     }
 
     setPos({ top, left });
-  }, [anchorRect]);
+  }, [anchorRect, gradeInputMode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -81,7 +85,9 @@ export function FolderGradePopover({
       ref={popoverRef}
       style={{ top: pos.top, left: pos.left }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 w-[308px] rounded-lg border border-slate-300 bg-white p-3 shadow-2xl"
+      className={`fixed z-50 rounded-lg border border-slate-300 bg-white p-3 shadow-2xl ${
+        gradeInputMode === 'slider' ? 'w-[336px]' : 'w-[308px]'
+      }`}
       role="dialog"
       aria-label={`Voto finale ${folderTitle} per ${studentName}`}
     >
@@ -147,19 +153,35 @@ export function FolderGradePopover({
               Ripristina calcolo automatico post-penalità
             </button>
           )}
-          <RapidGradePicker
-            currentGrade={currentGrade}
-            suggestedGrade={suggestedGrade}
-            onOpenDetail={() => {
-              onClose();
-              onOpenDetail();
-            }}
-            onSelect={(grade) => {
-              onSelectGrade(grade);
-              onClose();
-            }}
-            onCancel={onClose}
-          />
+          {gradeInputMode === 'slider' ? (
+            <GradeSliderPicker
+              currentGrade={currentGrade}
+              suggestedGrade={suggestedGrade}
+              onOpenDetail={() => {
+                onClose();
+                onOpenDetail();
+              }}
+              onSelect={(grade) => {
+                onSelectGrade(grade);
+                onClose();
+              }}
+              onCancel={onClose}
+            />
+          ) : (
+            <RapidGradePicker
+              currentGrade={currentGrade}
+              suggestedGrade={suggestedGrade}
+              onOpenDetail={() => {
+                onClose();
+                onOpenDetail();
+              }}
+              onSelect={(grade) => {
+                onSelectGrade(grade);
+                onClose();
+              }}
+              onCancel={onClose}
+            />
+          )}
         </div>
       )}
     </div>

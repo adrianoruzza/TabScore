@@ -67,6 +67,7 @@ import {
   getClassUiSession,
   loadUiSession,
   updateClassUiSession,
+  type GradeInputMode,
 } from '../utils/uiSessionState';
 import { CellPopover, type CellPopoverCloseReason } from './CellPopover';
 import { FolderDatePopover } from './FolderDatePopover';
@@ -110,6 +111,7 @@ interface GradeTableProps {
     }
   ) => void;
   onOpenFolderStudent: (studentId: string, folder: FolderDelivery) => void;
+  gradeInputMode?: GradeInputMode;
   suppressKeyboardShortcuts?: boolean;
 }
 
@@ -216,6 +218,7 @@ export function GradeTable({
   onUpdateCell,
   onUpdateFolderStudentRecord,
   onOpenFolderStudent,
+  gradeInputMode = 'buttons',
   suppressKeyboardShortcuts = false,
 }: GradeTableProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -1809,6 +1812,7 @@ export function GradeTable({
       {activePopoverData && (
         <CellPopover
           mode={activePopoverData.mode}
+          gradeInputMode={gradeInputMode}
           anchorRect={activePopoverData.rect}
           studentName={`${activePopoverData.student.lastName} ${activePopoverData.student.firstName}`}
           plateNumber={activePopoverData.plate.number}
@@ -1882,6 +1886,7 @@ export function GradeTable({
             activeFolderGradePopoverData.calc.isManualOverride
           )}
           isLocked={activeFolderGradePopoverData.calc.isConfirmed}
+          gradeInputMode={gradeInputMode}
           onSelectGrade={(grade) =>
             onUpdateFolderStudentRecord(
               activeFolderGradePopoverData.student.id,
@@ -2477,44 +2482,63 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
       </td>
 
       {/* VOTO subcell */}
-      <td
-        style={{ width: gradeColW, minWidth: gradeColW, maxWidth: gradeColW }}
-        className={`h-[34px] border-b border-slate-200 p-0 align-middle ${
-          endsGroup
-            ? 'border-r-2 border-r-slate-500'
-            : 'border-r-2 border-r-slate-400'
-        } ${dimmedCellBg} ${rowHighlightShadow}`}
-      >
-        <button
-          type="button"
-          data-grid-popover-trigger="true"
-          data-grade-cell={`${studentId}::${plateId}`}
-          onFocus={() => onFocusGrade(studentId, plateId)}
-          onBlur={(e) => onBlurGrade(e.relatedTarget)}
-          onClick={(e) =>
-            onClickGrade(
-              studentId,
-              plateId,
-              e.currentTarget.getBoundingClientRect()
-            )
-          }
-          style={
-            cell.grade !== null ? getGradeColorStyle(cell.grade) : undefined
-          }
-          title={`${studentName} · Tav. ${plateNumber} Voto: ${formatGradeLabel(
-            cell.grade
-          )}${cell.grade !== null ? ' (Canc per rimuovere)' : ''}`}
-          className={`flex h-full w-full items-center justify-center p-0 font-mono text-[13.5px] tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
-            cell.grade !== null
-              ? `font-bold hover:brightness-95 ${isRowDimmed ? 'opacity-70' : ''}`
-              : isRowHighlighted
-              ? 'bg-blue-50/60 font-normal text-slate-400 hover:bg-sky-100/60'
-              : 'bg-sky-50/45 font-normal text-slate-300 hover:bg-sky-100/50'
-          } ${isGradeSelected ? 'ring-2 ring-inset ring-blue-700' : ''}`}
-        >
-          <span>{formatGradeLabel(cell.grade)}</span>
-        </button>
-      </td>
+      {(() => {
+        const isNoHatchedGradeCell =
+          cell.status === 'NO' && cell.grade === null;
+        return (
+          <td
+            style={{ width: gradeColW, minWidth: gradeColW, maxWidth: gradeColW }}
+            className={`h-[34px] border-b border-slate-200 p-0 align-middle ${
+              endsGroup
+                ? 'border-r-2 border-r-slate-500'
+                : 'border-r-2 border-r-slate-400'
+            } ${dimmedCellBg} ${rowHighlightShadow}`}
+          >
+            <button
+              type="button"
+              data-grid-popover-trigger="true"
+              data-grade-cell={`${studentId}::${plateId}`}
+              data-no-hatch={isNoHatchedGradeCell ? 'true' : undefined}
+              onFocus={() => onFocusGrade(studentId, plateId)}
+              onBlur={(e) => onBlurGrade(e.relatedTarget)}
+              onClick={(e) =>
+                onClickGrade(
+                  studentId,
+                  plateId,
+                  e.currentTarget.getBoundingClientRect()
+                )
+              }
+              style={
+                cell.grade !== null ? getGradeColorStyle(cell.grade) : undefined
+              }
+              title={
+                isNoHatchedGradeCell
+                  ? `${studentName} · Tav. ${plateNumber} Non consegnata (NO) — clicca per assegnare un voto (passa a SI*)`
+                  : `${studentName} · Tav. ${plateNumber} Voto: ${formatGradeLabel(
+                      cell.grade
+                    )}${cell.grade !== null ? ' (Canc per rimuovere)' : ''}`
+              }
+              className={`flex h-full w-full items-center justify-center p-0 font-mono text-[13.5px] tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
+                cell.grade !== null
+                  ? `font-bold hover:brightness-95 ${isRowDimmed ? 'opacity-70' : ''}`
+                  : isNoHatchedGradeCell
+                  ? `grade-cell-no-hatch hover:brightness-[0.98] ${
+                      isRowDimmed ? 'opacity-80' : ''
+                    }`
+                  : isRowHighlighted
+                  ? 'bg-blue-50/60 font-normal text-slate-400 hover:bg-sky-100/60'
+                  : 'bg-sky-50/45 font-normal text-slate-300 hover:bg-sky-100/50'
+              } ${isGradeSelected ? 'ring-2 ring-inset ring-blue-700' : ''}`}
+            >
+              {isNoHatchedGradeCell ? (
+                <span className="sr-only">Non consegnata</span>
+              ) : (
+                <span>{formatGradeLabel(cell.grade)}</span>
+              )}
+            </button>
+          </td>
+        );
+      })()}
     </>
   );
 });
