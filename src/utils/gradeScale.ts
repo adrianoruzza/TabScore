@@ -149,3 +149,53 @@ export function computeNextCellEvaluation(
     wasNo: nextWasNo,
   };
 }
+
+export interface GradeCellHatchInfo {
+  status: 'NO' | 'WIP' | 'ASS';
+  className: string;
+  mobileBorderClass: string;
+  srLabel: string;
+  tooltipHint: string;
+}
+
+/**
+ * Returns the diagonal hatch visual descriptor for an ungraded plate cell
+ * marked NO, WIP, or ASS; returns null when graded or for SI / empty status.
+ */
+export function getGradeCellHatchInfo(
+  status: PlateStatus | null,
+  grade: number | null
+): GradeCellHatchInfo | null {
+  if (grade !== null) return null;
+  if (status === 'NO') {
+    return {
+      status: 'NO',
+      className: 'grade-cell-no-hatch',
+      mobileBorderClass: 'border-violet-200/90',
+      srLabel: 'Non consegnata',
+      tooltipHint:
+        'Non consegnata (NO) — clicca per assegnare un voto (passa a SI*)',
+    };
+  }
+  if (status === 'WIP') {
+    return {
+      status: 'WIP',
+      className: 'grade-cell-wip-hatch',
+      mobileBorderClass: 'border-orange-200',
+      srLabel: 'In lavorazione',
+      tooltipHint:
+        'In lavorazione (WIP) — clicca per assegnare un voto (passa a SI)',
+    };
+  }
+  if (status === 'ASS') {
+    return {
+      status: 'ASS',
+      className: 'grade-cell-ass-hatch',
+      mobileBorderClass: 'border-yellow-300',
+      srLabel: 'Assente',
+      tooltipHint:
+        'Assente (ASS) — clicca per assegnare un voto (passa a SI)',
+    };
+  }
+  return null;
+}

@@ -60,6 +60,7 @@ import {
   type DeliveryDateColor,
 } from '../utils/deliveryDateColors';
 import { getGradeColorStyle } from '../utils/gradeColors';
+import { getGradeCellHatchInfo } from '../utils/gradeScale';
 import { isAppWorkspacePinching } from '../hooks/useAppZoom';
 import { isPdfDataUrl } from '../utils/pdfViewer';
 import {
@@ -2483,8 +2484,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
 
       {/* VOTO subcell */}
       {(() => {
-        const isNoHatchedGradeCell =
-          cell.status === 'NO' && cell.grade === null;
+        const hatchInfo = getGradeCellHatchInfo(cell.status, cell.grade);
         return (
           <td
             style={{ width: gradeColW, minWidth: gradeColW, maxWidth: gradeColW }}
@@ -2498,7 +2498,7 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
               type="button"
               data-grid-popover-trigger="true"
               data-grade-cell={`${studentId}::${plateId}`}
-              data-no-hatch={isNoHatchedGradeCell ? 'true' : undefined}
+              data-status-hatch={hatchInfo ? hatchInfo.status : undefined}
               onFocus={() => onFocusGrade(studentId, plateId)}
               onBlur={(e) => onBlurGrade(e.relatedTarget)}
               onClick={(e) =>
@@ -2512,8 +2512,8 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
                 cell.grade !== null ? getGradeColorStyle(cell.grade) : undefined
               }
               title={
-                isNoHatchedGradeCell
-                  ? `${studentName} · Tav. ${plateNumber} Non consegnata (NO) — clicca per assegnare un voto (passa a SI*)`
+                hatchInfo
+                  ? `${studentName} · Tav. ${plateNumber} ${hatchInfo.tooltipHint}`
                   : `${studentName} · Tav. ${plateNumber} Voto: ${formatGradeLabel(
                       cell.grade
                     )}${cell.grade !== null ? ' (Canc per rimuovere)' : ''}`
@@ -2521,8 +2521,8 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
               className={`flex h-full w-full items-center justify-center p-0 font-mono text-[13.5px] tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
                 cell.grade !== null
                   ? `font-bold hover:brightness-95 ${isRowDimmed ? 'opacity-70' : ''}`
-                  : isNoHatchedGradeCell
-                  ? `grade-cell-no-hatch hover:brightness-[0.98] ${
+                  : hatchInfo
+                  ? `${hatchInfo.className} hover:brightness-[0.98] ${
                       isRowDimmed ? 'opacity-80' : ''
                     }`
                   : isRowHighlighted
@@ -2530,8 +2530,8 @@ const FragmentPlateCells = memo(function FragmentPlateCells({
                   : 'bg-sky-50/45 font-normal text-slate-300 hover:bg-sky-100/50'
               } ${isGradeSelected ? 'ring-2 ring-inset ring-blue-700' : ''}`}
             >
-              {isNoHatchedGradeCell ? (
-                <span className="sr-only">Non consegnata</span>
+              {hatchInfo ? (
+                <span className="sr-only">{hatchInfo.srLabel}</span>
               ) : (
                 <span>{formatGradeLabel(cell.grade)}</span>
               )}

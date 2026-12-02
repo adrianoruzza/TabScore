@@ -41,15 +41,29 @@
   background: #94a3b8;
 }
 
-/* Technical 45° light-violet diagonal hatching for non-delivered (NO) plate grade cells */
-.grade-cell-no-hatch {
+/* Technical 45° diagonal hatching for non-graded NO / WIP / ASS plate grade cells */
+.grade-cell-no-hatch,
+.grade-cell-wip-hatch,
+.grade-cell-ass-hatch {
   background-color: #ffffff;
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(167, 139, 250, 0.34) 0px,
-    rgba(167, 139, 250, 0.34) 1px,
+    var(--grade-hatch-color) 0px,
+    var(--grade-hatch-color) 1px,
     transparent 1px,
     transparent 6px
   );
+}
+
+.grade-cell-no-hatch {
+  --grade-hatch-color: rgba(167, 139, 250, 0.36);
+}
+
+.grade-cell-wip-hatch {
+  --grade-hatch-color: rgba(249, 115, 22, 0.38);
+}
+
+.grade-cell-ass-hatch {
+  --grade-hatch-color: rgba(234, 179, 8, 0.52);
 }
 

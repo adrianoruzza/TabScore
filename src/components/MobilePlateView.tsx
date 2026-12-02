@@ -40,6 +40,7 @@ import {
   getDeliveryDateColor,
 } from '../utils/deliveryDateColors';
 import { getGradeColorStyle } from '../utils/gradeColors';
+import { getGradeCellHatchInfo } from '../utils/gradeScale';
 import { isPdfDataUrl } from '../utils/pdfViewer';
 import {
   flushUiSessionNow,
@@ -591,15 +592,17 @@ export function MobilePlateView({
                   })}
 
                   {(() => {
-                    const isNoHatchedGradeCell =
-                      cell.status === 'NO' && cell.grade === null;
+                    const hatchInfo = getGradeCellHatchInfo(
+                      cell.status,
+                      cell.grade
+                    );
                     return (
                       <button
                         type="button"
-                        data-no-hatch={isNoHatchedGradeCell ? 'true' : undefined}
+                        data-status-hatch={hatchInfo ? hatchInfo.status : undefined}
                         aria-label={
-                          isNoHatchedGradeCell
-                            ? `Voto per ${fullName} (tavola non consegnata NO, clicca per assegnare voto e passare a SI*)`
+                          hatchInfo
+                            ? `Voto per ${fullName} (${hatchInfo.tooltipHint})`
                             : `Voto per ${fullName}`
                         }
                         onClick={() =>
@@ -620,13 +623,13 @@ export function MobilePlateView({
                         className={`h-8 min-w-[48px] rounded border px-2 font-mono text-sm font-bold tabular-nums ${
                           cell.grade !== null
                             ? 'hover:brightness-95'
-                            : isNoHatchedGradeCell
-                            ? 'grade-cell-no-hatch border-violet-200/90 hover:brightness-[0.98]'
+                            : hatchInfo
+                            ? `${hatchInfo.className} ${hatchInfo.mobileBorderClass} hover:brightness-[0.98]`
                             : 'border-sky-200 bg-sky-50 text-slate-400'
                         }`}
                       >
-                        {isNoHatchedGradeCell ? (
-                          <span className="sr-only">Non consegnata</span>
+                        {hatchInfo ? (
+                          <span className="sr-only">{hatchInfo.srLabel}</span>
                         ) : (
                           <span>{formatGradeLabel(cell.grade)}</span>
                         )}
