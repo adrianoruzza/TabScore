@@ -65,6 +65,7 @@ import {
   loadUiSession,
   reconcileUiSessionWithClasses,
   updateUiSession,
+  type CellColorMode,
   type GradeInputMode,
   type RestorableUiPanel,
 } from './utils/uiSessionState';
@@ -90,7 +91,11 @@ type ConfirmTarget =
 export default function App() {
   const store = useGradebookStore();
   const { activeClass, state } = store;
-  const appZoom = useAppZoom();
+  const appZoom = useAppZoom({
+    onUserZoomChange: () => {
+      store.markPreferencesDirty();
+    },
+  });
 
   const [activeSection, setActiveSection] = useState<'gradebook' | 'data'>(
     () => loadUiSession().activeSection
@@ -101,12 +106,52 @@ export default function App() {
   const [gradeInputMode, setGradeInputMode] = useState<GradeInputMode>(
     () => loadUiSession().gradeInputMode
   );
+  const [cellColorMode, setCellColorMode] = useState<CellColorMode>(
+    () => loadUiSession().cellColorMode
+  );
 
-  const handleChangeGradeInputMode = useCallback((mode: GradeInputMode) => {
-    setGradeInputMode(mode);
-    updateUiSession((prev) => ({ ...prev, gradeInputMode: mode }));
-    flushUiSessionNow();
-  }, []);
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.cellColorMode = cellColorMode;
+    }
+  }, [cellColorMode]);
+
+  // Synchronize React UI preferences whenever IndexedDB hydration or a full backup restore updates uiSession
+  useEffect(() => {
+    if (store.uiSessionSyncVersion === 0) return;
+    const synced = loadUiSession();
+    setActiveSection(synced.activeSection);
+    setMobileMode(synced.mobileMode);
+    setGradeInputMode(synced.gradeInputMode);
+    setCellColorMode(synced.cellColorMode);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.cellColorMode = synced.cellColorMode;
+    }
+    appZoom.syncZoomFromExternal(synced.zoom);
+  }, [store.uiSessionSyncVersion, appZoom.syncZoomFromExternal]);
+
+  const handleChangeGradeInputMode = useCallback(
+    (mode: GradeInputMode) => {
+      setGradeInputMode(mode);
+      updateUiSession((prev) => ({ ...prev, gradeInputMode: mode }));
+      flushUiSessionNow();
+      store.markPreferencesDirty();
+    },
+    [store.markPreferencesDirty]
+  );
+
+  const handleChangeCellColorMode = useCallback(
+    (mode: CellColorMode) => {
+      setCellColorMode(mode);
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.cellColorMode = mode;
+      }
+      updateUiSession((prev) => ({ ...prev, cellColorMode: mode }));
+      flushUiSessionNow();
+      store.markPreferencesDirty();
+    },
+    [store.markPreferencesDirty]
+  );
 
   // Quick Floppy Backup state & toast notification
   const [isQuickBackingUp, setIsQuickBackingUp] = useState(false);
@@ -164,20 +209,36 @@ export default function App() {
       if (isQuickBackingUp) return;
       setIsQuickBackingUp(true);
       try {
-        // Capture current dirty revision BEFORE starting async persistence & backup
-        const targetRev = store.getDirtyRevision();
-        const localOk = await store.retryLocalSave();
-        if (!localOk) {
+        // 1. Authoritatively persist the ENTIRE application archive (all classes,
+        // students, evaluations, plates, attachments, folders, settings, audit log,
+        // Undo/Redo history, and UI preferences) atomically in local storage first.
+        const localRes = await store.saveAllLocallyNow();
+        if (!localRes.ok) {
           showBackupToast({
             kind: 'error',
             title: 'Errore salvataggio locale',
             detail:
-              'Impossibile salvare le modifiche nell’archivio locale del dispositivo. Riprova.',
+              localRes.error ||
+              'Impossibile salvare l’archivio completo sul dispositivo. Riprova.',
           });
           return;
         }
 
-        const res = await saveQuickFloppyBackup(state, { forceReselectFolder });
+        const {
+          state: latestState,
+          history: latestHistory,
+          uiSession: latestUiSession,
+          targetRevision,
+        } = localRes.snapshot;
+
+        // 2. Write complete local backup file (.json) including all data, preferences & history
+        const res = await saveQuickFloppyBackup(latestState, {
+          forceReselectFolder,
+          extras: {
+            uiSession: latestUiSession as unknown as Record<string, unknown>,
+            undoHistory: latestHistory,
+          },
+        });
         if (res.ok) {
           const timestampLabel = new Date(res.savedAt).toLocaleString('it-IT', {
             day: '2-digit',
@@ -186,35 +247,45 @@ export default function App() {
             hour: '2-digit',
             minute: '2-digit',
           });
-          if (res.method === 'directory') {
-            const folderLabel = res.folderName || 'cartella selezionata';
-            store.completeManualSave(targetRev, {
-              classId: activeClass?.id ?? null,
-              className: activeClass?.name ?? 'Archivio completo',
-              category: 'archivio',
-              action: 'Backup rapido locale (.json)',
-              details: `Salvato backup "${res.fileName}" nella cartella "${folderLabel}".`,
+          const folderLabel = res.folderName || 'cartella selezionata';
+          const auditDetails =
+            res.method === 'directory'
+              ? `Salvato backup integrale "${res.fileName}" nella cartella "${folderLabel}".`
+              : `Scaricato backup locale integrale "${res.fileName}".`;
+
+          // 3. Persist audit log entry atomically & verify completion BEFORE clearing floppy indicator
+          const finalizedOk = await store.completeManualSave(targetRevision, {
+            classId: activeClass?.id ?? null,
+            className: activeClass?.name ?? 'Archivio completo',
+            category: 'archivio',
+            action: 'Backup rapido locale (.json)',
+            details: auditDetails,
+          });
+
+          if (!finalizedOk) {
+            showBackupToast({
+              kind: 'error',
+              title: 'Salvataggio locale incompleto',
+              detail:
+                'Il file di backup è stato creato, ma la verifica finale dell’archivio locale ha segnalato un errore. Riprova.',
             });
+            return;
+          }
+
+          if (res.method === 'directory') {
             showBackupToast(
               {
                 kind: 'success',
-                title: `Backup salvato in ${folderLabel}`,
+                title: `Archivio completo salvato in ${folderLabel}`,
                 detail: `${timestampLabel} · ${res.fileName}`,
               },
               5500
             );
           } else {
-            store.completeManualSave(targetRev, {
-              classId: activeClass?.id ?? null,
-              className: activeClass?.name ?? 'Archivio completo',
-              category: 'archivio',
-              action: 'Backup rapido locale (.json)',
-              details: `Scaricato backup locale "${res.fileName}".`,
-            });
             showBackupToast(
               {
                 kind: 'info',
-                title: `Backup scaricato (${timestampLabel})`,
+                title: `Archivio completo scaricato (${timestampLabel})`,
                 detail: res.fallbackNotice
                   ? `${res.fileName} — ${res.fallbackNotice}`
                   : res.fileName,
@@ -236,10 +307,8 @@ export default function App() {
     },
     [
       isQuickBackingUp,
-      state,
       showBackupToast,
-      store.getDirtyRevision,
-      store.retryLocalSave,
+      store.saveAllLocallyNow,
       store.completeManualSave,
       activeClass?.id,
       activeClass?.name,
@@ -916,8 +985,8 @@ export default function App() {
         );
         const studentName =
           `${analysis.resolvedIdentity.lastName} ${analysis.resolvedIdentity.firstName}`.trim();
-        const renumberedMatches = analysis.matchedPlates.filter(
-          (m) => m.matchType === 'title_only' && m.sourcePlate.number !== m.targetPlate.number
+        const differentTitleMatches = analysis.matchedPlates.filter(
+          (m) => m.matchType === 'number_different_title'
         );
         const settingsAffectedFolders = analysis.matchedFolders.filter(
           (f) => f.affectedByTargetSettings
@@ -957,7 +1026,7 @@ export default function App() {
                     {analysis.matchedPlates.length === 1
                       ? 'valutazione tavola corrispondente'
                       : 'valutazioni tavole corrispondenti'}{' '}
-                    (voti, stati di consegna SI/NO/WIP/ASS e storico ex-NO).
+                    (voti, stati di consegna SI/SI*/NO/WIP/ASS e storico ex-NO, abbinati per numero progressivo di tavola).
                   </li>
                   <li>
                     <span className="font-semibold text-slate-900">
@@ -969,13 +1038,13 @@ export default function App() {
                     (stato consegna, date, ritardi, penalità, annotazioni, medie e voti finali).
                   </li>
                 </ul>
-                {renumberedMatches.length > 0 && (
+                {differentTitleMatches.length > 0 && (
                   <p className="mt-1.5 text-[11px] text-blue-900">
-                    Corrispondenza per titolo con numerazione diversa:{' '}
-                    {renumberedMatches
+                    Abbinate per numero progressivo anche con titolo diverso:{' '}
+                    {differentTitleMatches
                       .map(
                         (m) =>
-                          `T${m.sourcePlate.number} → T${m.targetPlate.number} ("${m.targetPlate.title}")`
+                          `T${m.sourcePlate.number} ("${m.sourcePlate.title}" → "${m.targetPlate.title}")`
                       )
                       .join('; ')}
                     .
@@ -1623,6 +1692,7 @@ export default function App() {
                     setActiveFolderCell({ studentId, folderId: folder.id })
                   }
                   gradeInputMode={gradeInputMode}
+                  cellColorMode={cellColorMode}
                 />
               </div>
             )}
@@ -1653,6 +1723,7 @@ export default function App() {
                 onUpdateFolderStudentRecord={handleUpdateFolderStudentRecord}
                 onOpenFolderStudent={handleOpenFolderStudent}
                 gradeInputMode={gradeInputMode}
+                cellColorMode={cellColorMode}
                 suppressKeyboardShortcuts={
                   isEditingBusy ||
                   Boolean(
@@ -1799,6 +1870,7 @@ export default function App() {
               classData={activeClass}
               studentId={activeFolderCell.studentId}
               folder={activeFolderObj}
+              cellColorMode={cellColorMode}
               onClose={() => setActiveFolderCell(null)}
               onUpdateRecord={(patch) =>
                 store.updateFolderStudentRecord(
@@ -1840,6 +1912,8 @@ export default function App() {
         classData={activeClass}
         gradeInputMode={gradeInputMode}
         onChangeGradeInputMode={handleChangeGradeInputMode}
+        cellColorMode={cellColorMode}
+        onChangeCellColorMode={handleChangeCellColorMode}
         onSave={(settings) => {
           if (activeClass) {
             store.updateClassSettings(activeClass.id, settings);
@@ -1856,8 +1930,7 @@ export default function App() {
         lastSavedAt={store.lastSavedAt}
         onImportSingleClass={store.importSingleClass}
         onImportFullBackup={store.importFullBackup}
-        onEnsureLocalSaved={store.retryLocalSave}
-        onGetDirtyRevision={store.getDirtyRevision}
+        onSaveAllLocallyNow={store.saveAllLocallyNow}
         onFullBackupSaved={(savedUpToRevision, action, details) =>
           store.completeManualSave(savedUpToRevision, {
             classId: activeClass?.id ?? null,

@@ -56,7 +56,7 @@
 }
 
 .grade-cell-no-hatch {
-  --grade-hatch-color: rgba(167, 139, 250, 0.36);
+  --grade-hatch-color: rgba(244, 63, 94, 0.36);
 }
 
 .grade-cell-wip-hatch {
@@ -65,5 +65,18 @@
 
 .grade-cell-ass-hatch {
   --grade-hatch-color: rgba(234, 179, 8, 0.52);
+}
+
+/* Modalità accesa: stessa tonalità cromatica dei retini, maggiore saturazione e leggibilità su bianco */
+[data-cell-color-mode="vivid"] .grade-cell-no-hatch {
+  --grade-hatch-color: rgba(225, 29, 72, 0.68);
+}
+
+[data-cell-color-mode="vivid"] .grade-cell-wip-hatch {
+  --grade-hatch-color: rgba(234, 88, 12, 0.68);
+}
+
+[data-cell-color-mode="vivid"] .grade-cell-ass-hatch {
+  --grade-hatch-color: rgba(202, 138, 4, 0.8);
 }
 

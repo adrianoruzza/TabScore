@@ -5,6 +5,8 @@ import type {
   ClassSettings,
   FullBackupArchive,
   GradebookStoreState,
+  PersistedHistoryEntry,
+  PersistedStoreHistory,
   PlateEvaluation,
   SingleClassArchive,
 } from '../types/gradebook';
@@ -383,16 +385,65 @@ export function exportSingleClassJson(
   triggerJsonDownload(`registro_${safeName || 'classe'}_${datePart}.json`, archive);
 }
 
+export interface FullBackupArchiveExtras {
+  uiSession?: Record<string, unknown> | null;
+  undoHistory?: PersistedStoreHistory | null;
+}
+
+const MAX_BACKUP_HISTORY_ENTRIES = 20;
+const MAX_BACKUP_HISTORY_JSON_BYTES = 1_500_000;
+
+function trimUndoHistoryForBackup(
+  history: PersistedStoreHistory | null | undefined
+): PersistedStoreHistory | undefined {
+  if (!history) return undefined;
+  const rawPast = Array.isArray(history.past)
+    ? history.past.slice(-MAX_BACKUP_HISTORY_ENTRIES)
+    : [];
+  const rawFuture = Array.isArray(history.future)
+    ? history.future.slice(-MAX_BACKUP_HISTORY_ENTRIES)
+    : [];
+  if (rawPast.length === 0 && rawFuture.length === 0) {
+    return { past: [], future: [] };
+  }
+  // Respect a safe byte budget for JSON backups when plates carry large base64 attachments
+  let past = rawPast;
+  let future = rawFuture;
+  try {
+    let candidate: PersistedStoreHistory = { past, future };
+    let size = JSON.stringify(candidate).length;
+    while (size > MAX_BACKUP_HISTORY_JSON_BYTES && (past.length > 0 || future.length > 0)) {
+      if (past.length >= future.length && past.length > 0) {
+        past = past.slice(1);
+      } else if (future.length > 0) {
+        future = future.slice(1);
+      }
+      candidate = { past, future };
+      size = JSON.stringify(candidate).length;
+    }
+    return candidate;
+  } catch {
+    return { past: [], future: [] };
+  }
+}
+
 export function createFullBackupArchive(
   state: GradebookStoreState,
-  now: Date = new Date()
+  now: Date = new Date(),
+  extras?: FullBackupArchiveExtras
 ): FullBackupArchive {
+  const trimmedHistory = trimUndoHistoryForBackup(extras?.undoHistory);
   return {
     archiveType: 'full_backup',
     version: STORE_VERSION,
     exportedAt: now.toISOString(),
+    activeClassId: state.activeClassId ?? state.classes[0]?.id ?? null,
     classes: state.classes,
     auditLog: state.auditLog,
+    ...(extras?.uiSession && typeof extras.uiSession === 'object'
+      ? { uiSession: extras.uiSession }
+      : {}),
+    ...(trimmedHistory ? { undoHistory: trimmedHistory } : {}),
   };
 }
 
@@ -414,9 +465,12 @@ export function buildTimestampedBackupFileName(
   return `BACKUP_TabScore_${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}${suffix}.json`;
 }
 
-export function exportFullBackupJson(state: GradebookStoreState): void {
+export function exportFullBackupJson(
+  state: GradebookStoreState,
+  extras?: FullBackupArchiveExtras
+): void {
   const now = new Date();
-  const backup = createFullBackupArchive(state, now);
+  const backup = createFullBackupArchive(state, now, extras);
   triggerJsonDownload(buildTimestampedBackupFileName(now), backup);
 }
 
@@ -539,19 +593,98 @@ export function validateImportedArchive(
         error: 'Il backup completo contiene una o più classi non valide o danneggiate.',
       };
     }
+
+    const sanitizeHistoryList = (rawList: unknown): PersistedHistoryEntry[] => {
+      if (!Array.isArray(rawList)) return [];
+      const out: PersistedHistoryEntry[] = [];
+      for (const item of rawList.slice(-MAX_BACKUP_HISTORY_ENTRIES)) {
+        if (!item || typeof item !== 'object') continue;
+        const entry = item as Partial<PersistedHistoryEntry>;
+        if (!entry.state || typeof entry.state !== 'object') continue;
+        if (!Array.isArray(entry.state.classes)) continue;
+        if (!entry.state.classes.every((c) => validateClassStructure(c))) continue;
+        const normalizedEntryClasses = sortAndNormalizeClasses(
+          (entry.state.classes as ClassData[]).map((cls) => ({
+            ...cls,
+            folders: Array.isArray(cls.folders) ? cls.folders : [],
+            evaluations: cls.evaluations ?? {},
+            folderRecords: cls.folderRecords ?? {},
+          }))
+        );
+        out.push({
+          state: {
+            version:
+              typeof entry.state.version === 'number'
+                ? entry.state.version
+                : STORE_VERSION,
+            activeClassId:
+              typeof entry.state.activeClassId === 'string' &&
+              normalizedEntryClasses.some(
+                (c) => c.id === entry.state?.activeClassId
+              )
+                ? entry.state.activeClassId
+                : normalizedEntryClasses[0]?.id ?? null,
+            classes: normalizedEntryClasses,
+            auditLog: Array.isArray(entry.state.auditLog)
+              ? entry.state.auditLog.slice(0, 500)
+              : [],
+          },
+          label:
+            typeof entry.label === 'string' && entry.label.trim()
+              ? entry.label
+              : 'Modifica dati',
+          timestamp:
+            typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp)
+              ? entry.timestamp
+              : Date.now(),
+          ...(typeof entry.coalesceKey === 'string'
+            ? { coalesceKey: entry.coalesceKey }
+            : {}),
+        });
+      }
+      return out;
+    };
+
+    let parsedUndoHistory: PersistedStoreHistory | undefined;
+    if (obj.undoHistory && typeof obj.undoHistory === 'object' && !Array.isArray(obj.undoHistory)) {
+      const rawHist = obj.undoHistory as Record<string, unknown>;
+      parsedUndoHistory = {
+        past: sanitizeHistoryList(rawHist.past),
+        future: sanitizeHistoryList(rawHist.future),
+      };
+    }
+
+    const normalizedClasses = (obj.classes as ClassData[]).map((cls) => ({
+      ...cls,
+      folders: Array.isArray(cls.folders) ? cls.folders : [],
+      evaluations: cls.evaluations ?? {},
+      folderRecords: cls.folderRecords ?? {},
+    }));
+
+    const resolvedActiveClassId =
+      typeof obj.activeClassId === 'string' &&
+      normalizedClasses.some((c) => c.id === obj.activeClassId)
+        ? obj.activeClassId
+        : normalizedClasses[0]?.id ?? null;
+
+    const parsedUiSession =
+      obj.uiSession &&
+      typeof obj.uiSession === 'object' &&
+      !Array.isArray(obj.uiSession)
+        ? (obj.uiSession as Record<string, unknown>)
+        : undefined;
+
     const normalizedArchive: FullBackupArchive = {
       archiveType: 'full_backup',
       version: typeof obj.version === 'number' ? obj.version : STORE_VERSION,
       exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
-      classes: (obj.classes as ClassData[]).map((cls) => ({
-        ...cls,
-        folders: Array.isArray(cls.folders) ? cls.folders : [],
-        evaluations: cls.evaluations ?? {},
-        folderRecords: cls.folderRecords ?? {},
-      })),
+      activeClassId: resolvedActiveClassId,
+      classes: normalizedClasses,
       auditLog: Array.isArray(obj.auditLog)
         ? (obj.auditLog as AuditLogEntry[])
         : [],
+      ...(parsedUiSession ? { uiSession: parsedUiSession } : {}),
+      ...(parsedUndoHistory ? { undoHistory: parsedUndoHistory } : {}),
     };
     return { ok: true, kind: 'full_backup', archive: normalizedArchive };
   }

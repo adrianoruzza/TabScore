@@ -33,7 +33,6 @@ import {
   formatShortMonthDateIt,
   hasValidDeliveryDate,
   sortPlates,
-  STATUS_META,
 } from '../utils/calculations';
 import {
   buildFolderDeliveryDateColorMap,
@@ -43,9 +42,14 @@ import { getGradeColorStyle } from '../utils/gradeColors';
 import { getGradeCellHatchInfo } from '../utils/gradeScale';
 import { isPdfDataUrl } from '../utils/pdfViewer';
 import {
+  getMobileFolderCardClass,
+  getPlateStatusStyles,
+} from '../utils/statusColors';
+import {
   flushUiSessionNow,
   getClassUiSession,
   updateClassUiSession,
+  type CellColorMode,
   type GradeInputMode,
 } from '../utils/uiSessionState';
 import { GradeSliderPicker } from './GradeSliderPicker';
@@ -66,6 +70,7 @@ interface MobilePlateViewProps {
   ) => void;
   onOpenFolderStudent: (studentId: string, folder: FolderDelivery) => void;
   gradeInputMode?: GradeInputMode;
+  cellColorMode?: CellColorMode;
 }
 
 const STATUS_CODES: PlateStatus[] = ['SI', 'NO', 'ASS', 'WIP'];
@@ -82,6 +87,7 @@ export function MobilePlateView({
   onUpdateCell,
   onOpenFolderStudent,
   gradeInputMode = 'buttons',
+  cellColorMode = 'soft',
 }: MobilePlateViewProps) {
   const orderedPlates = useMemo(
     () => sortPlates(classData.plates),
@@ -561,6 +567,11 @@ export function MobilePlateView({
                     const active = cell.status === code;
                     const showExNoAsterisk =
                       code === 'SI' && active && cell.wasNo;
+                    const styles = getPlateStatusStyles(
+                      code,
+                      showExNoAsterisk,
+                      cellColorMode
+                    );
                     return (
                       <button
                         key={code}
@@ -571,10 +582,8 @@ export function MobilePlateView({
                           })
                         }
                         className={`relative h-8 rounded border px-2 font-mono text-[11px] font-semibold ${
-                          showExNoAsterisk
-                            ? 'border-lime-500 bg-lime-200/85 text-lime-950 hover:bg-lime-300/75 ring-1 ring-slate-900/30'
-                            : active
-                            ? `${STATUS_META[code].buttonClass} ring-1 ring-slate-900/30`
+                          active
+                            ? `${styles.buttonClass} ring-1 ring-slate-900/30`
                             : 'border-slate-200 bg-white text-slate-500'
                         }`}
                       >
@@ -738,13 +747,11 @@ export function MobilePlateView({
                   </div>
                 </div>
                 <div
-                  className={`flex flex-col items-end shrink-0 rounded px-2 py-1 ${
-                    hasDeliveredDate
-                      ? 'border border-emerald-200 bg-emerald-50/90'
-                      : isFolderNotDelivered
-                      ? 'border border-yellow-300 bg-yellow-100/90'
-                      : 'border border-blue-200 bg-blue-100/75'
-                  }`}
+                  className={`flex flex-col items-end shrink-0 rounded px-2 py-1 ${getMobileFolderCardClass(
+                    hasDeliveredDate,
+                    isFolderNotDelivered,
+                    cellColorMode
+                  )}`}
                 >
                   <span
                     className={`text-[9px] font-semibold uppercase tracking-wide ${

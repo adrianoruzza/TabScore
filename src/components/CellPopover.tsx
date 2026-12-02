@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PlateEvaluation, PlateStatus } from '../types/gradebook';
 import { STATUS_META } from '../utils/calculations';
-import type { GradeInputMode } from '../utils/uiSessionState';
+import { getPlateStatusStyles } from '../utils/statusColors';
+import type { CellColorMode, GradeInputMode } from '../utils/uiSessionState';
 import { GradeSliderPicker } from './GradeSliderPicker';
 import { RapidGradePicker } from './RapidGradePicker';
 
@@ -12,6 +13,7 @@ export type CellPopoverCloseReason = 'select' | 'cancel' | 'outside' | 'escape';
 interface CellPopoverProps {
   mode: 'status' | 'grade';
   gradeInputMode?: GradeInputMode;
+  cellColorMode?: CellColorMode;
   anchorRect: DOMRect;
   studentName: string;
   plateNumber: number;
@@ -26,6 +28,7 @@ const STATUS_ORDER: PlateStatus[] = ['SI', 'NO', 'ASS', 'WIP'];
 export function CellPopover({
   mode,
   gradeInputMode = 'buttons',
+  cellColorMode = 'soft',
   anchorRect,
   studentName,
   plateNumber,
@@ -188,6 +191,7 @@ export function CellPopover({
               const meta = STATUS_META[code];
               const active = evaluation.status === code;
               const isExNo = code === 'SI' && active && evaluation.wasNo;
+              const styles = getPlateStatusStyles(code, isExNo, cellColorMode);
               return (
                 <button
                   key={code}
@@ -203,11 +207,9 @@ export function CellPopover({
                       : meta.label
                   }
                   className={`relative flex h-10 items-center justify-center rounded border font-mono text-xs font-semibold ${
-                    isExNo
-                      ? 'border-lime-500 bg-lime-200/85 text-lime-950 hover:bg-lime-300/75 ring-2 ring-slate-900/25'
-                      : active
-                      ? `${meta.buttonClass} ring-2 ring-slate-900/25`
-                      : `${meta.badgeClass} hover:brightness-95`
+                    active
+                      ? `${styles.buttonClass} ring-2 ring-slate-900/25`
+                      : `${styles.badgeClass} hover:brightness-95`
                   }`}
                 >
                   <span>{code}</span>
@@ -249,6 +251,7 @@ export function CellPopover({
                 const meta = STATUS_META[code];
                 const active = evaluation.status === code;
                 const isExNo = code === 'SI' && active && evaluation.wasNo;
+                const styles = getPlateStatusStyles(code, isExNo, cellColorMode);
                 return (
                   <button
                     key={code}
@@ -263,11 +266,9 @@ export function CellPopover({
                         : `${meta.label} (aggiorna senza chiudere)`
                     }
                     className={`relative h-6 rounded border font-mono text-[10px] font-semibold ${
-                      isExNo
-                        ? 'border-lime-500 bg-lime-200/85 text-lime-950 hover:bg-lime-300/75 ring-1 ring-slate-900/25'
-                        : active
-                        ? `${meta.buttonClass} ring-1 ring-slate-900/25`
-                        : `${meta.badgeClass} hover:brightness-95`
+                      active
+                        ? `${styles.buttonClass} ring-1 ring-slate-900/25`
+                        : `${styles.badgeClass} hover:brightness-95`
                     }`}
                   >
                     <span>{code}</span>

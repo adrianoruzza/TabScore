@@ -1,10 +1,21 @@
-import type { GradebookStoreState } from '../types/gradebook';
+import type {
+  GradebookStoreState,
+  PersistedHistoryEntry,
+  PersistedStoreHistory,
+} from '../types/gradebook';
 import {
   createInitialSeedState,
   sortAndNormalizeClasses,
   STORAGE_KEY,
   STORE_VERSION,
 } from './storage';
+import {
+  hasPersistedUiSessionInLocalStorage,
+  loadUiSession,
+  replaceUiSession,
+  sanitizeUiSession,
+  type UiSessionState,
+} from './uiSessionState';
 
 export const LOCAL_DB_NAME = 'tabscore_local_db';
 export const LOCAL_DB_VERSION = 1;
@@ -12,8 +23,11 @@ const ARCHIVE_STORE = 'archive';
 const HANDLES_STORE = 'handles';
 const PRIMARY_RECORD_ID = 'primary';
 const PREVIOUS_SNAPSHOT_ID = 'previous_snapshot';
+const UI_SESSION_RECORD_ID = 'ui_session';
+const UNDO_HISTORY_RECORD_ID = 'undo_history';
 const BACKUP_DIR_HANDLE_ID = 'backup_directory';
 const LAST_BACKUP_FILE_HANDLE_ID = 'last_backup_file';
+const MAX_LOCAL_UNDO_HISTORY = 50;
 
 export const STORAGE_META_KEY = 'tabscore_storage_meta_v1';
 export const LAST_BACKUP_META_KEY = 'tabscore_last_backup_meta_v1';
@@ -43,6 +57,20 @@ interface ArchiveDbRecord {
   revision: number;
 }
 
+interface UiSessionDbRecord {
+  id: string;
+  session: UiSessionState;
+  savedAt: string;
+  revision: number;
+}
+
+interface UndoHistoryDbRecord {
+  id: string;
+  history: PersistedStoreHistory;
+  savedAt: string;
+  revision: number;
+}
+
 export interface BackupDirectoryRecord {
   id: string;
   handle: FileSystemDirectoryHandle;
@@ -59,6 +87,8 @@ export interface LastBackupFileRecord {
 
 export interface LocalHydrationResult {
   state: GradebookStoreState;
+  undoHistory: PersistedStoreHistory;
+  uiSession: UiSessionState | null;
   engine: PersistenceEngine;
   savedAt: string | null;
   revision: number;
@@ -216,6 +246,42 @@ export function normalizeStoredState(
   };
 }
 
+export function sanitizePersistedUndoHistory(raw: unknown): PersistedStoreHistory {
+  if (!raw || typeof raw !== 'object') {
+    return { past: [], future: [] };
+  }
+  const src = raw as Partial<PersistedStoreHistory>;
+  const sanitizeList = (list: unknown): PersistedHistoryEntry[] => {
+    if (!Array.isArray(list)) return [];
+    const out: PersistedHistoryEntry[] = [];
+    for (const item of list.slice(-MAX_LOCAL_UNDO_HISTORY)) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Partial<PersistedHistoryEntry>;
+      const normalizedState = normalizeStoredState(entry.state);
+      if (!normalizedState) continue;
+      out.push({
+        state: normalizedState,
+        label:
+          typeof entry.label === 'string' && entry.label.trim()
+            ? entry.label
+            : 'Modifica dati',
+        timestamp:
+          typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp)
+            ? entry.timestamp
+            : Date.now(),
+        ...(typeof entry.coalesceKey === 'string'
+          ? { coalesceKey: entry.coalesceKey }
+          : {}),
+      });
+    }
+    return out;
+  };
+  return {
+    past: sanitizeList(src.past),
+    future: sanitizeList(src.future),
+  };
+}
+
 function readLegacyLocalStorageState(): GradebookStoreState | null {
   if (typeof localStorage === 'undefined') return null;
   try {
@@ -329,6 +395,48 @@ async function readArchiveRecord(
   });
 }
 
+async function readHydrationBundle(db: IDBDatabase): Promise<{
+  primary: ArchiveDbRecord | null;
+  previous: ArchiveDbRecord | null;
+  uiSession: UiSessionDbRecord | null;
+  undoHistory: UndoHistoryDbRecord | null;
+}> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(ARCHIVE_STORE, 'readonly');
+    const store = tx.objectStore(ARCHIVE_STORE);
+    const primaryReq = store.get(PRIMARY_RECORD_ID);
+    const prevReq = store.get(PREVIOUS_SNAPSHOT_ID);
+    const uiReq = store.get(UI_SESSION_RECORD_ID);
+    const histReq = store.get(UNDO_HISTORY_RECORD_ID);
+
+    let primary: ArchiveDbRecord | null = null;
+    let previous: ArchiveDbRecord | null = null;
+    let uiSession: UiSessionDbRecord | null = null;
+    let undoHistory: UndoHistoryDbRecord | null = null;
+
+    primaryReq.onsuccess = () => {
+      primary = (primaryReq.result as ArchiveDbRecord | undefined) ?? null;
+    };
+    prevReq.onsuccess = () => {
+      previous = (prevReq.result as ArchiveDbRecord | undefined) ?? null;
+    };
+    uiReq.onsuccess = () => {
+      uiSession = (uiReq.result as UiSessionDbRecord | undefined) ?? null;
+    };
+    histReq.onsuccess = () => {
+      undoHistory = (histReq.result as UndoHistoryDbRecord | undefined) ?? null;
+    };
+
+    tx.oncomplete = () => {
+      resolve({ primary, previous, uiSession, undoHistory });
+    };
+    tx.onerror = () =>
+      reject(new Error('Errore durante la lettura dell’archivio locale in IndexedDB.'));
+    tx.onabort = () =>
+      reject(new Error('Lettura dell’archivio locale interrotta.'));
+  });
+}
+
 let idleMirrorTimer: number | null = null;
 let idleMirrorCallbackId: number | null = null;
 
@@ -404,7 +512,11 @@ function scheduleIdleLocalStorageMirror(
 async function writeArchiveRecordAtomic(
   db: IDBDatabase,
   nextState: GradebookStoreState,
-  options?: { preservePrevious?: boolean }
+  options?: {
+    preservePrevious?: boolean;
+    uiSession?: UiSessionState;
+    undoHistory?: PersistedStoreHistory;
+  }
 ): Promise<{ savedAt: string; revision: number }> {
   const preservePrevious = options?.preservePrevious !== false;
   const savedAt = new Date().toISOString();
@@ -438,6 +550,32 @@ async function writeArchiveRecordAtomic(
         savedAt,
         revision: nextRevision,
       } satisfies ArchiveDbRecord);
+
+      if (options?.uiSession) {
+        const sanitizedUi = sanitizeUiSession(options.uiSession);
+        store.put({
+          id: UI_SESSION_RECORD_ID,
+          session: {
+            ...sanitizedUi,
+            updatedAt: sanitizedUi.updatedAt || savedAt,
+          },
+          savedAt,
+          revision: nextRevision,
+        } satisfies UiSessionDbRecord);
+      }
+
+      if (options?.undoHistory) {
+        const trimmedHistory: PersistedStoreHistory = {
+          past: options.undoHistory.past.slice(-MAX_LOCAL_UNDO_HISTORY),
+          future: options.undoHistory.future.slice(-MAX_LOCAL_UNDO_HISTORY),
+        };
+        store.put({
+          id: UNDO_HISTORY_RECORD_ID,
+          history: trimmedHistory,
+          savedAt,
+          revision: nextRevision,
+        } satisfies UndoHistoryDbRecord);
+      }
     };
     getReq.onerror = () => {
       reject(new Error('Errore preparazione transazione locale.'));
@@ -508,7 +646,11 @@ export async function requestPersistentStorageBestEffort(): Promise<boolean> {
  */
 export function flushArchiveEmergencySync(
   state: GradebookStoreState,
-  options?: { trustedNormalized?: boolean }
+  options?: {
+    trustedNormalized?: boolean;
+    uiSession?: UiSessionState;
+    undoHistory?: PersistedStoreHistory;
+  }
 ): void {
   const normalized = options?.trustedNormalized
     ? isFastValidArchiveState(state)
@@ -539,12 +681,38 @@ export function flushArchiveEmergencySync(
         savedAt,
         revision: nextRevision,
       } satisfies ArchiveDbRecord);
+      if (options?.uiSession) {
+        const sanitizedUi = sanitizeUiSession(options.uiSession);
+        store.put({
+          id: UI_SESSION_RECORD_ID,
+          session: {
+            ...sanitizedUi,
+            updatedAt: sanitizedUi.updatedAt || savedAt,
+          },
+          savedAt,
+          revision: nextRevision,
+        } satisfies UiSessionDbRecord);
+      }
+      if (options?.undoHistory) {
+        store.put({
+          id: UNDO_HISTORY_RECORD_ID,
+          history: {
+            past: options.undoHistory.past.slice(-MAX_LOCAL_UNDO_HISTORY),
+            future: options.undoHistory.future.slice(-MAX_LOCAL_UNDO_HISTORY),
+          },
+          savedAt,
+          revision: nextRevision,
+        } satisfies UndoHistoryDbRecord);
+      }
       idbStarted = true;
     } catch {
       // Connection may have been closed; fall back to mirror
     }
   }
 
+  if (options?.uiSession) {
+    replaceUiSession(options.uiSession);
+  }
   tryUpdateLocalStorageMirror(serialized, idbStarted);
   if (idbStarted) {
     writeStorageMeta({
@@ -556,14 +724,60 @@ export function flushArchiveEmergencySync(
   }
 }
 
+function commitMirrorAfterIndexedDb(
+  normalized: GradebookStoreState,
+  savedAt: string,
+  revision: number,
+  syncMirrorImmediately: boolean,
+  uiSession?: UiSessionState
+): number {
+  if (uiSession) {
+    replaceUiSession(uiSession);
+  }
+  if (syncMirrorImmediately) {
+    cancelScheduledIdleMirror();
+    let byteLength = readStorageMeta()?.byteLength ?? 0;
+    try {
+      const serialized = JSON.stringify(normalized);
+      byteLength = serialized.length;
+      tryUpdateLocalStorageMirror(serialized, true);
+    } catch {
+      // IndexedDB transaction already committed atomically
+    }
+    writeStorageMeta({
+      engine: 'indexeddb',
+      updatedAt: savedAt,
+      revision,
+      byteLength,
+    });
+    return byteLength;
+  }
+
+  const prevBytes = readStorageMeta()?.byteLength ?? 0;
+  writeStorageMeta({
+    engine: 'indexeddb',
+    updatedAt: savedAt,
+    revision,
+    byteLength: prevBytes,
+  });
+  scheduleIdleLocalStorageMirror(normalized, savedAt, revision);
+  return prevBytes;
+}
+
 /**
  * Persists the authoritative gradebook archive locally in IndexedDB (primary),
- * maintaining a previous_snapshot recovery slot and updating a secondary
- * localStorage mirror asynchronously during browser idle time.
+ * maintaining a previous_snapshot recovery slot and atomically persisting
+ * complete UI preferences and Undo/Redo history in the same transaction.
  */
 export async function persistArchiveLocally(
   state: GradebookStoreState,
-  options?: { preservePrevious?: boolean; trustedNormalized?: boolean }
+  options?: {
+    preservePrevious?: boolean;
+    trustedNormalized?: boolean;
+    uiSession?: UiSessionState;
+    undoHistory?: PersistedStoreHistory;
+    syncMirrorImmediately?: boolean;
+  }
 ): Promise<LocalPersistResult> {
   const normalized = options?.trustedNormalized
     ? isFastValidArchiveState(state)
@@ -581,6 +795,8 @@ export async function persistArchiveLocally(
     };
   }
 
+  const syncMirrorImmediately = Boolean(options?.syncMirrorImmediately);
+
   if (isIndexedDbAvailable()) {
     try {
       const db = await openLocalDb();
@@ -589,20 +805,19 @@ export async function persistArchiveLocally(
         normalized,
         options
       );
-      const prevBytes = readStorageMeta()?.byteLength ?? 0;
-      writeStorageMeta({
-        engine: 'indexeddb',
-        updatedAt: savedAt,
+      const byteLength = commitMirrorAfterIndexedDb(
+        normalized,
+        savedAt,
         revision,
-        byteLength: prevBytes,
-      });
-      scheduleIdleLocalStorageMirror(normalized, savedAt, revision);
+        syncMirrorImmediately,
+        options?.uiSession
+      );
       return {
         ok: true,
         engine: 'indexeddb',
         savedAt,
         revision,
-        byteLength: prevBytes,
+        byteLength,
       };
     } catch {
       // If cached handle went stale, reset and retry once before falling back
@@ -614,20 +829,19 @@ export async function persistArchiveLocally(
           normalized,
           options
         );
-        const prevBytes = readStorageMeta()?.byteLength ?? 0;
-        writeStorageMeta({
-          engine: 'indexeddb',
-          updatedAt: savedAt,
+        const byteLength = commitMirrorAfterIndexedDb(
+          normalized,
+          savedAt,
           revision,
-          byteLength: prevBytes,
-        });
-        scheduleIdleLocalStorageMirror(normalized, savedAt, revision);
+          syncMirrorImmediately,
+          options?.uiSession
+        );
         return {
           ok: true,
           engine: 'indexeddb',
           savedAt,
           revision,
-          byteLength: prevBytes,
+          byteLength,
         };
       } catch {
         let serialized = '';
@@ -647,6 +861,9 @@ export async function persistArchiveLocally(
         const lsSaved = tryUpdateLocalStorageMirror(serialized, false);
         const savedAt = new Date().toISOString();
         if (lsSaved) {
+          if (options?.uiSession) {
+            replaceUiSession(options.uiSession);
+          }
           const rev = (readStorageMeta()?.revision ?? 0) + 1;
           writeStorageMeta({
             engine: 'localstorage',
@@ -693,6 +910,9 @@ export async function persistArchiveLocally(
   const savedAt = new Date().toISOString();
   const lsSaved = tryUpdateLocalStorageMirror(serialized, false);
   if (lsSaved) {
+    if (options?.uiSession) {
+      replaceUiSession(options.uiSession);
+    }
     const rev = (readStorageMeta()?.revision ?? 0) + 1;
     writeStorageMeta({
       engine: 'localstorage',
@@ -718,9 +938,27 @@ export async function persistArchiveLocally(
   };
 }
 
+function resolveAuthoritativeUiSession(
+  idbUiRecord: UiSessionDbRecord | null
+): UiSessionState | null {
+  if (!idbUiRecord?.session) return null;
+  const idbSession = sanitizeUiSession(idbUiRecord.session);
+  const hasLsSession = hasPersistedUiSessionInLocalStorage();
+  if (!hasLsSession) {
+    return replaceUiSession(idbSession);
+  }
+  const lsSession = loadUiSession();
+  const idbTs = Date.parse(idbSession.updatedAt || idbUiRecord.savedAt || '');
+  const lsTs = Date.parse(lsSession.updatedAt || '');
+  if (Number.isFinite(idbTs) && (!Number.isFinite(lsTs) || idbTs > lsTs)) {
+    return replaceUiSession(idbSession);
+  }
+  return lsSession;
+}
+
 /**
  * Loads the authoritative local archive on startup:
- * 1. Always reads IndexedDB primary first — NEVER overwrites IndexedDB with demo data or stale localStorage.
+ * 1. Always reads IndexedDB primary, ui_session, and undo_history first — NEVER overwrites IndexedDB with demo data or stale localStorage.
  * 2. If IndexedDB primary is missing/corrupted, tries IndexedDB previous_snapshot recovery.
  * 3. If IndexedDB has no archive yet, migrates any existing legacy localStorage archive into IndexedDB.
  * 4. Creates sample seed data ONLY on a genuinely brand-new device with zero existing data anywhere.
@@ -729,6 +967,7 @@ export async function persistArchiveLocally(
 export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
   cleanupLegacyCloudArtifacts();
   const legacyState = readLegacyLocalStorageState();
+  const emptyHistory: PersistedStoreHistory = { past: [], future: [] };
 
   if (isIndexedDbAvailable()) {
     let db: IDBDatabase;
@@ -738,6 +977,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
       if (legacyState) {
         return {
           state: legacyState,
+          undoHistory: emptyHistory,
+          uiSession: null,
           engine: 'localstorage',
           savedAt: readStorageMeta()?.updatedAt ?? null,
           revision: readStorageMeta()?.revision ?? 1,
@@ -753,10 +994,15 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
         : new Error('Impossibile accedere al database locale IndexedDB.');
     }
 
-    const primaryRecord = await readArchiveRecord(db, PRIMARY_RECORD_ID);
+    const bundle = await readHydrationBundle(db);
+    const primaryRecord = bundle.primary;
     const primaryState = primaryRecord
       ? normalizeStoredState(primaryRecord.state)
       : null;
+    const restoredHistory = bundle.undoHistory?.history
+      ? sanitizePersistedUndoHistory(bundle.undoHistory.history)
+      : emptyHistory;
+    const restoredUiSession = resolveAuthoritativeUiSession(bundle.uiSession);
 
     // Case 1: IndexedDB already holds the authoritative archive -> ALWAYS trust and load it immediately
     if (primaryState) {
@@ -769,6 +1015,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
       }
       return {
         state: primaryState,
+        undoHistory: restoredHistory,
+        uiSession: restoredUiSession,
         engine: 'indexeddb',
         savedAt: primaryRecord?.savedAt ?? null,
         revision: primaryRecord?.revision ?? 1,
@@ -779,7 +1027,7 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
     }
 
     // Case 2: IndexedDB primary missing or corrupted -> try previous_snapshot recovery
-    const snapshotRecord = await readArchiveRecord(db, PREVIOUS_SNAPSHOT_ID);
+    const snapshotRecord = bundle.previous;
     const snapshotState = snapshotRecord
       ? normalizeStoredState(snapshotRecord.state)
       : null;
@@ -796,6 +1044,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
       }
       return {
         state: snapshotState,
+        undoHistory: restoredHistory,
+        uiSession: restoredUiSession,
         engine: 'indexeddb',
         savedAt,
         revision,
@@ -810,7 +1060,7 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
       const { savedAt, revision } = await writeArchiveRecordAtomic(
         db,
         legacyState,
-        { preservePrevious: false }
+        { preservePrevious: false, uiSession: loadUiSession() }
       );
       const serialized = JSON.stringify(legacyState);
       const byteLength = new Blob([serialized]).size;
@@ -822,6 +1072,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
       });
       return {
         state: legacyState,
+        undoHistory: emptyHistory,
+        uiSession: restoredUiSession,
         engine: 'indexeddb',
         savedAt,
         revision,
@@ -843,6 +1095,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
     const seed = createInitialSeedState();
     const { savedAt, revision } = await writeArchiveRecordAtomic(db, seed, {
       preservePrevious: false,
+      uiSession: loadUiSession(),
+      undoHistory: emptyHistory,
     });
     const serialized = JSON.stringify(seed);
     tryUpdateLocalStorageMirror(serialized, true);
@@ -854,6 +1108,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
     });
     return {
       state: seed,
+      undoHistory: emptyHistory,
+      uiSession: null,
       engine: 'indexeddb',
       savedAt,
       revision,
@@ -866,6 +1122,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
   if (legacyState) {
     return {
       state: legacyState,
+      undoHistory: emptyHistory,
+      uiSession: null,
       engine: 'localstorage',
       savedAt: readStorageMeta()?.updatedAt ?? null,
       revision: readStorageMeta()?.revision ?? 1,
@@ -880,6 +1138,8 @@ export async function hydrateLocalArchive(): Promise<LocalHydrationResult> {
   tryUpdateLocalStorageMirror(serialized, false);
   return {
     state: seed,
+    undoHistory: emptyHistory,
+    uiSession: null,
     engine: 'localstorage',
     savedAt: new Date().toISOString(),
     revision: 1,

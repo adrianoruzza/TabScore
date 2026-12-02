@@ -61,6 +61,11 @@ import {
 } from '../utils/deliveryDateColors';
 import { getGradeColorStyle } from '../utils/gradeColors';
 import { getGradeCellHatchInfo } from '../utils/gradeScale';
+import {
+  getFolderDeliveredBgClass,
+  getFolderNotDeliveredBgClass,
+  getPlateStatusStyles,
+} from '../utils/statusColors';
 import { isAppWorkspacePinching } from '../hooks/useAppZoom';
 import { isPdfDataUrl } from '../utils/pdfViewer';
 import {
@@ -68,6 +73,7 @@ import {
   getClassUiSession,
   loadUiSession,
   updateClassUiSession,
+  type CellColorMode,
   type GradeInputMode,
 } from '../utils/uiSessionState';
 import { CellPopover, type CellPopoverCloseReason } from './CellPopover';
@@ -113,6 +119,7 @@ interface GradeTableProps {
   ) => void;
   onOpenFolderStudent: (studentId: string, folder: FolderDelivery) => void;
   gradeInputMode?: GradeInputMode;
+  cellColorMode?: CellColorMode;
   suppressKeyboardShortcuts?: boolean;
 }
 
@@ -220,6 +227,7 @@ export function GradeTable({
   onUpdateFolderStudentRecord,
   onOpenFolderStudent,
   gradeInputMode = 'buttons',
+  cellColorMode = 'soft',
   suppressKeyboardShortcuts = false,
 }: GradeTableProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -1307,7 +1315,7 @@ export function GradeTable({
                             type="button"
                             disabled={col.plateIndex === 0}
                             onClick={() => onReorderPlate(p.id, 'left')}
-                            title="Sposta tavola a sinistra"
+                            title="Sposta titolo tavola a sinistra (le valutazioni restano fisse)"
                             className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30"
                           >
                             <ArrowLeft className="h-2.5 w-2.5" />
@@ -1318,7 +1326,7 @@ export function GradeTable({
                               col.plateIndex === orderedPlates.length - 1
                             }
                             onClick={() => onReorderPlate(p.id, 'right')}
-                            title="Sposta tavola a destra"
+                            title="Sposta titolo tavola a destra (le valutazioni restano fisse)"
                             className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-30"
                           >
                             <ArrowRight className="h-2.5 w-2.5" />
@@ -1709,6 +1717,7 @@ export function GradeTable({
                     activeFolderGradeFolderId={activeFolderGradeFolderId}
                     isRowHighlighted={isRowHighlighted}
                     isRowDimmed={isRowDimmed}
+                    cellColorMode={cellColorMode}
                     onHoldStart={handleStudentHoldStart}
                     onDragStartRow={handleRowDragStart}
                     onDragOverRow={handleRowDragOver}
@@ -1740,25 +1749,41 @@ export function GradeTable({
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-medium text-slate-700">Legenda:</span>
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-3.5 w-5 rounded-sm border border-emerald-200 bg-emerald-100 text-center font-mono text-[9px] font-bold leading-[13px] text-emerald-900">
+            <span
+              className={`inline-block h-3.5 w-5 rounded-sm border text-center font-mono text-[9px] font-bold leading-[13px] ${
+                getPlateStatusStyles('SI', false, cellColorMode).legendClass
+              }`}
+            >
               SI
             </span>
             Consegnata
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-3.5 w-5 rounded-sm border border-rose-200 bg-rose-100 text-center font-mono text-[9px] font-bold leading-[13px] text-rose-900">
+            <span
+              className={`inline-block h-3.5 w-5 rounded-sm border text-center font-mono text-[9px] font-bold leading-[13px] ${
+                getPlateStatusStyles('NO', false, cellColorMode).legendClass
+              }`}
+            >
               NO
             </span>
             Non cons. (penalità)
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-3.5 w-6 rounded-sm border border-yellow-300 bg-yellow-100 text-center font-mono text-[9px] font-bold leading-[13px] text-yellow-900">
+            <span
+              className={`inline-block h-3.5 w-6 rounded-sm border text-center font-mono text-[9px] font-bold leading-[13px] ${
+                getPlateStatusStyles('ASS', false, cellColorMode).legendClass
+              }`}
+            >
               ASS
             </span>
             Assente (no pen.)
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-3.5 w-6 rounded-sm border border-orange-200 bg-orange-100 text-center font-mono text-[9px] font-bold leading-[13px] text-orange-900">
+            <span
+              className={`inline-block h-3.5 w-6 rounded-sm border text-center font-mono text-[9px] font-bold leading-[13px] ${
+                getPlateStatusStyles('WIP', false, cellColorMode).legendClass
+              }`}
+            >
               WIP
             </span>
             In corso (no pen.)
@@ -1770,7 +1795,11 @@ export function GradeTable({
             Voto
           </span>
           <span className="inline-flex items-center gap-1 text-slate-500">
-            <span className="relative inline-flex h-3.5 w-6 items-center justify-center rounded-sm border border-lime-300 bg-lime-200/85 font-mono text-[9px] font-bold text-lime-950">
+            <span
+              className={`relative inline-flex h-3.5 w-6 items-center justify-center rounded-sm border font-mono text-[9px] font-bold ${
+                getPlateStatusStyles('SI', true, cellColorMode).legendClass
+              }`}
+            >
               SI
               <span className="absolute -top-0.5 right-0.5 font-mono text-[11px] font-black leading-none text-rose-600">
                 *
@@ -1814,6 +1843,7 @@ export function GradeTable({
         <CellPopover
           mode={activePopoverData.mode}
           gradeInputMode={gradeInputMode}
+          cellColorMode={cellColorMode}
           anchorRect={activePopoverData.rect}
           studentName={`${activePopoverData.student.lastName} ${activePopoverData.student.firstName}`}
           plateNumber={activePopoverData.plate.number}
@@ -1858,6 +1888,7 @@ export function GradeTable({
           manualDelayDays={activeDatePopoverData.record.manualDelayDays ?? 0}
           status={activeDatePopoverData.record.status}
           isLocked={activeDatePopoverData.isLocked}
+          cellColorMode={cellColorMode}
           onUpdate={(patch) =>
             onUpdateFolderStudentRecord(
               activeDatePopoverData.student.id,
@@ -2064,6 +2095,7 @@ const StudentGridRow = memo(function StudentGridRow({
   onChangeDelayDays,
   onClickFinalGrade,
   onOpenDetail,
+  cellColorMode,
 }: {
   student: Student;
   visibleIdx: number;
@@ -2083,6 +2115,7 @@ const StudentGridRow = memo(function StudentGridRow({
   activeFolderGradeFolderId: string | null;
   isRowHighlighted: boolean;
   isRowDimmed: boolean;
+  cellColorMode: CellColorMode;
   onHoldStart: (e: ReactPointerEvent<HTMLTableCellElement>, studentId: string) => void;
   onDragStartRow: (e: ReactDragEvent<HTMLSpanElement>, realIdx: number) => void;
   onDragOverRow: (e: ReactDragEvent<HTMLTableRowElement>) => void;
@@ -2287,16 +2320,9 @@ const StudentGridRow = memo(function StudentGridRow({
           const isStatusSelected = activeStatusPlateId === p.id;
           const isGradeSelected = activeGradePlateId === p.id;
 
-          const statusCellBg = statusMeta
-            ? cell.status === 'SI'
-              ? cell.wasNo
-                ? 'bg-lime-200/80 text-lime-950 hover:bg-lime-300/75'
-                : 'bg-emerald-100/85 text-emerald-950 hover:bg-emerald-200/70'
-              : cell.status === 'NO'
-              ? 'bg-rose-100/85 text-rose-950 hover:bg-rose-200/70'
-              : cell.status === 'ASS'
-              ? 'bg-yellow-100/90 text-yellow-950 hover:bg-yellow-200/70'
-              : 'bg-orange-100/85 text-orange-950 hover:bg-orange-200/70'
+          const statusCellBg = cell.status
+            ? getPlateStatusStyles(cell.status, Boolean(cell.wasNo), cellColorMode)
+                .cellClass
             : isRowHighlighted
             ? 'bg-blue-50/50 text-slate-300 hover:bg-blue-100/70'
             : 'bg-white text-slate-300 hover:bg-slate-100';
@@ -2372,6 +2398,7 @@ const StudentGridRow = memo(function StudentGridRow({
             isFolderGradeSelected={isFolderGradeSelected}
             isRowHighlighted={isRowHighlighted}
             isRowDimmed={isRowDimmed}
+            cellColorMode={cellColorMode}
             studentName={fullName}
             folderTitle={f.title}
             onClickDate={onClickDate}
@@ -2619,6 +2646,7 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
   isFolderGradeSelected,
   isRowHighlighted,
   isRowDimmed,
+  cellColorMode,
   studentName,
   folderTitle,
   onClickDate,
@@ -2643,6 +2671,7 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
   isFolderGradeSelected: boolean;
   isRowHighlighted: boolean;
   isRowDimmed: boolean;
+  cellColorMode: CellColorMode;
   studentName: string;
   folderTitle: string;
   onClickDate: (studentId: string, folderId: string, rect: DOMRect) => void;
@@ -2663,11 +2692,11 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
     : isRowHighlighted
     ? 'bg-blue-50/55'
     : 'bg-white';
-  const deliveredGreenCellBg = isRowDimmed
-    ? 'bg-emerald-50/55'
-    : isRowHighlighted
-    ? 'bg-emerald-100/80'
-    : 'bg-emerald-50/85';
+  const deliveredGreenCellBg = getFolderDeliveredBgClass(
+    isRowDimmed,
+    isRowHighlighted,
+    cellColorMode
+  );
   const folderFieldsCellBg = hasDeliveredDate
     ? deliveredGreenCellBg
     : normalCellBg;
@@ -2678,11 +2707,11 @@ const FragmentFolderCells = memo(function FragmentFolderCells({
   const finalGradeTdClass = hasDeliveredDate
     ? deliveredGreenCellBg
     : isFolderNotDelivered
-    ? isRowDimmed
-      ? 'bg-yellow-100/60'
-      : isRowHighlighted
-      ? 'bg-yellow-100'
-      : 'bg-yellow-100/90'
+    ? getFolderNotDeliveredBgClass(
+        isRowDimmed,
+        isRowHighlighted,
+        cellColorMode
+      )
     : isRowDimmed
     ? 'bg-slate-200/80'
     : isRowHighlighted

@@ -17,6 +17,7 @@ export type ActiveAppSection = 'gradebook' | 'data';
 export type MobileViewMode = 'table' | 'cards';
 export type ClassStatsTabId = 'panoramica' | 'tavole' | 'studenti';
 export type GradeInputMode = 'buttons' | 'slider';
+export type CellColorMode = 'soft' | 'vivid';
 
 export type RestorableUiPanel =
   | {
@@ -61,6 +62,7 @@ export interface UiSessionState {
   activeSection: ActiveAppSection;
   mobileMode: MobileViewMode;
   gradeInputMode: GradeInputMode;
+  cellColorMode: CellColorMode;
   zoom: number;
   dataFilter: {
     yearLevel: YearFilterValue;
@@ -145,6 +147,7 @@ export function createDefaultUiSession(): UiSessionState {
     activeSection: 'gradebook',
     mobileMode: 'table',
     gradeInputMode: 'buttons',
+    cellColorMode: 'soft',
     zoom: APP_ZOOM_DEFAULT,
     dataFilter: {
       yearLevel: 'all',
@@ -272,6 +275,8 @@ export function sanitizeUiSession(raw: unknown): UiSessionState {
     src.mobileMode === 'cards' ? 'cards' : 'table';
   const gradeInputMode: GradeInputMode =
     src.gradeInputMode === 'slider' ? 'slider' : 'buttons';
+  const cellColorMode: CellColorMode =
+    src.cellColorMode === 'vivid' ? 'vivid' : 'soft';
 
   const rawDataFilter =
     src.dataFilter && typeof src.dataFilter === 'object'
@@ -317,6 +322,7 @@ export function sanitizeUiSession(raw: unknown): UiSessionState {
     activeSection,
     mobileMode,
     gradeInputMode,
+    cellColorMode,
     zoom: clampZoomValue(src.zoom),
     dataFilter,
     dataScrollTop: sanitizeScrollNumber(src.dataScrollTop),
@@ -392,13 +398,24 @@ let cachedSession: UiSessionState | null = null;
 let isDirty = false;
 let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function writeSessionToStorage(session: UiSessionState): void {
-  if (typeof localStorage === 'undefined') return;
+function writeSessionToStorage(session: UiSessionState): boolean {
+  if (typeof localStorage === 'undefined') return false;
   try {
     localStorage.setItem(UI_SESSION_STORAGE_KEY, JSON.stringify(session));
     isDirty = false;
+    return true;
   } catch {
     // Never crash or interfere with school archive on storage quota / privacy mode errors
+    return false;
+  }
+}
+
+export function hasPersistedUiSessionInLocalStorage(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return Boolean(localStorage.getItem(UI_SESSION_STORAGE_KEY));
+  } catch {
+    return false;
   }
 }
 
@@ -436,13 +453,33 @@ export function loadUiSession(): UiSessionState {
   return cachedSession;
 }
 
-export function flushUiSessionNow(): void {
+export function replaceUiSession(rawSession: unknown): UiSessionState {
   if (pendingSaveTimer !== null) {
     clearTimeout(pendingSaveTimer);
     pendingSaveTimer = null;
   }
-  if (!isDirty || !cachedSession) return;
-  writeSessionToStorage(cachedSession);
+  const sanitized = sanitizeUiSession(rawSession);
+  const next: UiSessionState = {
+    ...sanitized,
+    version: UI_SESSION_VERSION,
+    updatedAt: sanitized.updatedAt || new Date().toISOString(),
+  };
+  cachedSession = next;
+  isDirty = true;
+  writeSessionToStorage(next);
+  return next;
+}
+
+export function flushUiSessionNow(): boolean {
+  if (pendingSaveTimer !== null) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+  }
+  const sessionToWrite = cachedSession ?? loadUiSession();
+  if (!isDirty && hasPersistedUiSessionInLocalStorage()) {
+    return true;
+  }
+  return writeSessionToStorage(sessionToWrite);
 }
 
 export function updateUiSession(

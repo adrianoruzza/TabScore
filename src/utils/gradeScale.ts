@@ -171,7 +171,7 @@ export function getGradeCellHatchInfo(
     return {
       status: 'NO',
       className: 'grade-cell-no-hatch',
-      mobileBorderClass: 'border-violet-200/90',
+      mobileBorderClass: 'border-rose-200',
       srLabel: 'Non consegnata',
       tooltipHint:
         'Non consegnata (NO) — clicca per assegnare un voto (passa a SI*)',

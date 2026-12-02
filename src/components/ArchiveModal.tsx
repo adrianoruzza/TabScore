@@ -42,6 +42,20 @@ import {
   validateImportedArchive,
 } from '../utils/storage';
 
+import type { PersistedStoreHistory } from '../types/gradebook';
+import type { UiSessionState } from '../utils/uiSessionState';
+
+interface FullLocalSaveSnapshotResult {
+  ok: boolean;
+  snapshot: {
+    state: GradebookStoreState;
+    history: PersistedStoreHistory;
+    uiSession: UiSessionState;
+    targetRevision: number;
+  };
+  error?: string;
+}
+
 interface ArchiveModalProps {
   open: boolean;
   storeState: GradebookStoreState;
@@ -53,13 +67,12 @@ interface ArchiveModalProps {
     mode: 'add_new' | 'replace_existing'
   ) => void;
   onImportFullBackup: (backup: FullBackupArchive) => Promise<boolean>;
-  onEnsureLocalSaved: () => Promise<boolean>;
-  onGetDirtyRevision: () => number;
+  onSaveAllLocallyNow: () => Promise<FullLocalSaveSnapshotResult>;
   onFullBackupSaved: (
     savedUpToRevision: number,
     action: string,
     details: string
-  ) => void;
+  ) => Promise<boolean>;
   onLogExport: (action: string, details: string) => void;
   onClose: () => void;
 }
@@ -112,8 +125,7 @@ export function ArchiveModal({
   lastSavedAt,
   onImportSingleClass,
   onImportFullBackup,
-  onEnsureLocalSaved,
-  onGetDirtyRevision,
+  onSaveAllLocallyNow,
   onFullBackupSaved,
   onLogExport,
   onClose,
@@ -213,25 +225,36 @@ export function ArchiveModal({
     setBackupError(null);
     setBackupSuccess(null);
     try {
-      const targetRev = onGetDirtyRevision();
-      const localOk = await onEnsureLocalSaved();
-      if (!localOk) {
+      const localRes = await onSaveAllLocallyNow();
+      if (!localRes.ok) {
         setBackupError(
-          'Impossibile completare il salvataggio nell’archivio locale prima del backup.'
+          localRes.error ||
+            'Impossibile completare il salvataggio integrale nell’archivio locale prima del backup.'
         );
         return;
       }
-      const res = await saveFullBackupToDedicatedFolder(storeState);
+      const { state: latestState, history, uiSession, targetRevision } =
+        localRes.snapshot;
+      const res = await saveFullBackupToDedicatedFolder(latestState, {
+        uiSession: uiSession as unknown as Record<string, unknown>,
+        undoHistory: history,
+      });
       if (res.ok) {
+        const finalized = await onFullBackupSaved(
+          targetRevision,
+          'Backup completo locale (.json)',
+          `Salvato backup completo "${res.fileName}" nella cartella locale "${res.folderName ?? 'dedicata'}" (${latestState.classes.length} classi).`
+        );
+        if (!finalized) {
+          setBackupError(
+            'File di backup creato, ma il completamento del salvataggio nell’archivio locale non è riuscito. Riprova.'
+          );
+          return;
+        }
         const sizeKb = Math.max(1, Math.round(res.sizeBytes / 1024));
         if (res.folderName) setDedicatedFolderName(res.folderName);
         setBackupSuccess(
-          `Backup salvato in "${res.folderName ?? 'Cartella backup'}/${res.fileName}" (${sizeKb} KB).`
-        );
-        onFullBackupSaved(
-          targetRev,
-          'Backup completo locale (.json)',
-          `Salvato backup completo "${res.fileName}" nella cartella locale "${res.folderName ?? 'dedicata'}" (${storeState.classes.length} classi).`
+          `Backup integrale salvato in "${res.folderName ?? 'Cartella backup'}/${res.fileName}" (${sizeKb} KB).`
         );
       } else if (!res.cancelled && res.error) {
         setBackupError(res.error);
@@ -247,26 +270,40 @@ export function ArchiveModal({
     setBackupError(null);
     setBackupSuccess(null);
     try {
-      const targetRev = onGetDirtyRevision();
-      const localOk = await onEnsureLocalSaved();
-      if (!localOk) {
+      const localRes = await onSaveAllLocallyNow();
+      if (!localRes.ok) {
         setBackupError(
-          'Impossibile completare il salvataggio nell’archivio locale prima del backup.'
+          localRes.error ||
+            'Impossibile completare il salvataggio integrale nell’archivio locale prima del backup.'
         );
         return;
       }
-      const res = await saveFullBackupLocally(storeState, { preferDownload });
+      const { state: latestState, history, uiSession, targetRevision } =
+        localRes.snapshot;
+      const res = await saveFullBackupLocally(latestState, {
+        preferDownload,
+        extras: {
+          uiSession: uiSession as unknown as Record<string, unknown>,
+          undoHistory: history,
+        },
+      });
       if (res.ok) {
+        const finalized = await onFullBackupSaved(
+          targetRevision,
+          'Backup completo locale (.json)',
+          `Esportato backup completo locale "${res.fileName}" (${latestState.classes.length} classi).`
+        );
+        if (!finalized) {
+          setBackupError(
+            'File di backup esportato, ma il completamento del salvataggio nell’archivio locale non è riuscito. Riprova.'
+          );
+          return;
+        }
         const sizeKb = Math.max(1, Math.round(res.sizeBytes / 1024));
         setBackupSuccess(
           res.method === 'file_picker'
-            ? `Backup locale salvato come "${res.fileName}" (${sizeKb} KB).`
-            : `Download locale avviato: "${res.fileName}" (${sizeKb} KB).`
-        );
-        onFullBackupSaved(
-          targetRev,
-          'Backup completo locale (.json)',
-          `Esportato backup completo locale "${res.fileName}" (${storeState.classes.length} classi).`
+            ? `Backup integrale salvato come "${res.fileName}" (${sizeKb} KB).`
+            : `Download locale integrale avviato: "${res.fileName}" (${sizeKb} KB).`
         );
       } else if (!res.cancelled && res.error) {
         setBackupError(res.error);

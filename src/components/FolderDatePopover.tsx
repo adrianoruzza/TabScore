@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { FolderDeliveryStatus } from '../types/gradebook';
 import { FOLDER_STATUS_META, formatShortMonthDateIt } from '../utils/calculations';
+import { getFolderStatusButtonClass } from '../utils/statusColors';
+import type { CellColorMode } from '../utils/uiSessionState';
 
 interface FolderDatePopoverProps {
   anchorRect: DOMRect;
@@ -13,6 +15,7 @@ interface FolderDatePopoverProps {
   manualDelayDays: number;
   status: FolderDeliveryStatus;
   isLocked: boolean;
+  cellColorMode?: CellColorMode;
   onUpdate: (patch: {
     actualDeliveryDate?: string;
     manualDelayDays?: number;
@@ -31,6 +34,7 @@ export function FolderDatePopover({
   manualDelayDays,
   status,
   isLocked,
+  cellColorMode = 'soft',
   onUpdate,
   onOpenDetail,
   onClose,
@@ -209,11 +213,11 @@ export function FolderDatePopover({
                     key={opt.value}
                     type="button"
                     onClick={() => onUpdate({ status: opt.value })}
-                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium ${
-                      active
-                        ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900 ring-1 ring-blue-600/30'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
+                    className={`rounded border px-2 py-1.5 text-left text-[11px] font-medium ${getFolderStatusButtonClass(
+                      opt.value,
+                      active,
+                      cellColorMode
+                    )}`}
                   >
                     {opt.label}
                   </button>

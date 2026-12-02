@@ -1,4 +1,4 @@
-import { Grid3X3, Info, SlidersHorizontal, X } from 'lucide-react';
+import { Grid3X3, Info, Palette, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type {
   ClassData,
@@ -6,13 +6,15 @@ import type {
   RoundingMode,
 } from '../types/gradebook';
 import { ROUNDING_MODE_LABELS } from '../utils/calculations';
-import type { GradeInputMode } from '../utils/uiSessionState';
+import type { CellColorMode, GradeInputMode } from '../utils/uiSessionState';
 
 interface ClassSettingsModalProps {
   open: boolean;
   classData: ClassData | null;
   gradeInputMode: GradeInputMode;
   onChangeGradeInputMode: (mode: GradeInputMode) => void;
+  cellColorMode: CellColorMode;
+  onChangeCellColorMode: (mode: CellColorMode) => void;
   onSave: (settings: ClassSettings) => void;
   onClose: () => void;
 }
@@ -22,6 +24,8 @@ export function ClassSettingsModal({
   classData,
   gradeInputMode,
   onChangeGradeInputMode,
+  cellColorMode,
+  onChangeCellColorMode,
   onSave,
   onClose,
 }: ClassSettingsModalProps) {
@@ -33,11 +37,14 @@ export function ClassSettingsModal({
   const [roundingMode, setRoundingMode] = useState<RoundingMode>('quarter');
   const [draftGradeInputMode, setDraftGradeInputMode] =
     useState<GradeInputMode>(gradeInputMode);
+  const [draftCellColorMode, setDraftCellColorMode] =
+    useState<CellColorMode>(cellColorMode);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setDraftGradeInputMode(gradeInputMode);
+    setDraftCellColorMode(cellColorMode);
     if (classData) {
       const s = classData.settings;
       setPenaltyNo(String(s.penaltyNo));
@@ -48,7 +55,7 @@ export function ClassSettingsModal({
       setRoundingMode(s.roundingMode);
     }
     setError('');
-  }, [open, classData, gradeInputMode]);
+  }, [open, classData, gradeInputMode, cellColorMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +76,9 @@ export function ClassSettingsModal({
     if (!classData) {
       if (draftGradeInputMode !== gradeInputMode) {
         onChangeGradeInputMode(draftGradeInputMode);
+      }
+      if (draftCellColorMode !== cellColorMode) {
+        onChangeCellColorMode(draftCellColorMode);
       }
       onClose();
       return;
@@ -103,6 +113,9 @@ export function ClassSettingsModal({
 
     if (draftGradeInputMode !== gradeInputMode) {
       onChangeGradeInputMode(draftGradeInputMode);
+    }
+    if (draftCellColorMode !== cellColorMode) {
+      onChangeCellColorMode(draftCellColorMode);
     }
 
     const prev = classData.settings;
@@ -185,6 +198,104 @@ export function ClassSettingsModal({
     </fieldset>
   );
 
+  const renderCellColorModeSection = () => (
+    <fieldset className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5">
+      <legend className="px-1 text-xs font-semibold text-slate-800">
+        Modalità colori caselle
+      </legend>
+      <div className="mt-1.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <label
+          className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors ${
+            draftCellColorMode === 'soft'
+              ? 'border-blue-600 bg-blue-50/80 ring-1 ring-blue-600/20'
+              : 'border-slate-200 bg-white hover:border-slate-300'
+          }`}
+        >
+          <input
+            type="radio"
+            name="cellColorMode"
+            value="soft"
+            checked={draftCellColorMode === 'soft'}
+            onChange={() => setDraftCellColorMode('soft')}
+            className="mt-0.5 h-4 w-4 accent-blue-700"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Palette className="h-3.5 w-3.5 text-slate-500" />
+              <span>Modalità tenue</span>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+              Colori pastello delicati (predefinita).
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[9.5px] font-bold">
+              <span className="rounded border border-emerald-200 bg-emerald-100 px-1 py-0.5 text-emerald-900">
+                SI
+              </span>
+              <span className="rounded border border-lime-300 bg-lime-200/85 px-1 py-0.5 text-lime-950">
+                SI*
+              </span>
+              <span className="rounded border border-rose-200 bg-rose-100 px-1 py-0.5 text-rose-900">
+                NO
+              </span>
+              <span className="rounded border border-orange-200 bg-orange-100 px-1 py-0.5 text-orange-900">
+                WIP
+              </span>
+              <span className="rounded border border-yellow-300 bg-yellow-100 px-1 py-0.5 text-yellow-900">
+                ASS
+              </span>
+            </div>
+          </div>
+        </label>
+
+        <label
+          className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors ${
+            draftCellColorMode === 'vivid'
+              ? 'border-blue-600 bg-blue-50/80 ring-1 ring-blue-600/20'
+              : 'border-slate-200 bg-white hover:border-slate-300'
+          }`}
+        >
+          <input
+            type="radio"
+            name="cellColorMode"
+            value="vivid"
+            checked={draftCellColorMode === 'vivid'}
+            onChange={() => setDraftCellColorMode('vivid')}
+            className="mt-0.5 h-4 w-4 accent-blue-700"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Palette className="h-3.5 w-3.5 text-blue-700" />
+              <span>Modalità accesa</span>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+              Stessi colori con maggiore saturazione e intensità.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[9.5px] font-bold">
+              <span className="rounded border border-emerald-500 bg-emerald-300 px-1 py-0.5 text-emerald-950">
+                SI
+              </span>
+              <span className="rounded border border-lime-600 bg-lime-400/90 px-1 py-0.5 text-lime-950">
+                SI*
+              </span>
+              <span className="rounded border border-rose-500 bg-rose-300 px-1 py-0.5 text-rose-950">
+                NO
+              </span>
+              <span className="rounded border border-orange-500 bg-orange-300 px-1 py-0.5 text-orange-950">
+                WIP
+              </span>
+              <span className="rounded border border-yellow-500 bg-yellow-300 px-1 py-0.5 text-yellow-950">
+                ASS
+              </span>
+            </div>
+          </div>
+        </label>
+      </div>
+      <p className="mt-2 text-[11px] text-slate-500">
+        Si applica immediatamente a tutti gli stati delle consegne e ai retini diagonali (NO, WIP, ASS), senza alterare la scala cromatica dei voti numerici né i dati scolastici.
+      </p>
+    </fieldset>
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
@@ -217,6 +328,7 @@ export function ClassSettingsModal({
           className="space-y-5 overflow-y-auto px-6 py-5"
         >
           {renderGradeInputModeSection()}
+          {renderCellColorModeSection()}
 
           {classData ? (
             <>

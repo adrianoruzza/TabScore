@@ -199,6 +199,18 @@ export interface GradebookStoreState {
   auditLog: AuditLogEntry[];
 }
 
+export interface PersistedHistoryEntry {
+  state: GradebookStoreState;
+  label: string;
+  timestamp: number;
+  coalesceKey?: string;
+}
+
+export interface PersistedStoreHistory {
+  past: PersistedHistoryEntry[];
+  future: PersistedHistoryEntry[];
+}
+
 export interface SingleClassArchive {
   archiveType: 'single_class';
   version: number;
@@ -211,6 +223,11 @@ export interface FullBackupArchive {
   archiveType: 'full_backup';
   version: number;
   exportedAt: string;
+  activeClassId?: string | null;
   classes: ClassData[];
   auditLog: AuditLogEntry[];
+  /** Optional complete UI session & personal preferences (zoom, gradeInputMode, cellColorMode, view state) */
+  uiSession?: Record<string, unknown>;
+  /** Optional Undo/Redo history snapshot */
+  undoHistory?: PersistedStoreHistory;
 }

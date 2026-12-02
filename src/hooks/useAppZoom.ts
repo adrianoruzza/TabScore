@@ -192,10 +192,14 @@ function findActiveScrollContainer(
   return marked;
 }
 
-export function useAppZoom() {
+export function useAppZoom(options?: {
+  onUserZoomChange?: (nextZoom: number) => void;
+}) {
   const [zoom, setZoomState] = useState<number>(() => loadSavedAppZoom());
   const [isToastVisible, setIsToastVisible] = useState(false);
   const [workspaceEl, setWorkspaceEl] = useState<HTMLElement | null>(null);
+  const onUserZoomChangeRef = useRef(options?.onUserZoomChange);
+  onUserZoomChangeRef.current = options?.onUserZoomChange;
 
   const pinchLayerElRef = useRef<HTMLElement | null>(null);
   const zoomLayerElRef = useRef<HTMLElement | null>(null);
@@ -342,12 +346,26 @@ export function useAppZoom() {
       setZoomState(next);
 
       saveAppZoom(next, { debounce: Boolean(options?.debounceSave) });
+      onUserZoomChangeRef.current?.(next);
 
       if (options?.showToast) {
         showToastBriefly();
       }
     },
     [showToastBriefly, syncLiveIndicators]
+  );
+
+  const syncZoomFromExternal = useCallback(
+    (nextRaw: number) => {
+      const next = clampAppZoom(nextRaw);
+      zoomRef.current = next;
+      if (zoomLayerElRef.current) {
+        zoomLayerElRef.current.style.zoom = next !== 1 ? String(next) : '';
+      }
+      syncLiveIndicators(Math.round(next * 100), false);
+      setZoomState(next);
+    },
+    [syncLiveIndicators]
   );
 
   const setZoom = useCallback(
@@ -497,6 +515,7 @@ export function useAppZoom() {
 
       syncLiveIndicators(Math.round(committedZoom * 100), false);
       saveAppZoom(committedZoom);
+      onUserZoomChangeRef.current?.(committedZoom);
       setZoomState(committedZoom);
       showToastBriefly();
     };
@@ -668,6 +687,7 @@ export function useAppZoom() {
     toastTextRef,
     toolbarPercentRef,
     setZoom,
+    syncZoomFromExternal,
     zoomIn,
     zoomOut,
     resetZoom,

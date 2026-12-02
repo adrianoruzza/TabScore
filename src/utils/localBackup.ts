@@ -23,6 +23,7 @@ import {
   STORE_VERSION,
   triggerJsonDownload,
   validateImportedArchive,
+  type FullBackupArchiveExtras,
 } from './storage';
 
 interface FileSystemPermissionDescriptor {
@@ -336,10 +337,11 @@ async function resolveUniqueBackupFileName(
 async function writeFullBackupToDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
   folderName: string,
-  state: GradebookStoreState
+  state: GradebookStoreState,
+  extras?: FullBackupArchiveExtras
 ): Promise<LocalBackupResult> {
   const now = new Date();
-  const payload = createFullBackupArchive(state, now);
+  const payload = createFullBackupArchive(state, now, extras);
   const jsonText = JSON.stringify(payload, null, 2);
   const sizeBytes = new Blob([jsonText]).size;
 
@@ -451,11 +453,12 @@ export async function clearDedicatedBackupFolder(): Promise<void> {
 
 function fallbackDownloadFullBackup(
   state: GradebookStoreState,
-  fallbackNotice: string
+  fallbackNotice: string,
+  extras?: FullBackupArchiveExtras
 ): LocalBackupSaveResult {
   const now = new Date();
   const fileName = buildTimestampedBackupFileName(now);
-  const payload = createFullBackupArchive(state, now);
+  const payload = createFullBackupArchive(state, now, extras);
   const jsonText = JSON.stringify(payload, null, 2);
   const sizeBytes = new Blob([jsonText]).size;
   triggerJsonDownload(fileName, payload);
@@ -491,12 +494,16 @@ function fallbackDownloadFullBackup(
  */
 export async function saveQuickFloppyBackup(
   state: GradebookStoreState,
-  options?: { forceReselectFolder?: boolean }
+  options?: {
+    forceReselectFolder?: boolean;
+    extras?: FullBackupArchiveExtras;
+  }
 ): Promise<LocalBackupResult> {
   if (!isDirectoryPickerSupported()) {
     return fallbackDownloadFullBackup(
       state,
-      'Questo browser non supporta il salvataggio diretto in cartella: il file è stato scaricato e dovrai scegliere la cartella manualmente ogni volta.'
+      'Questo browser non supporta il salvataggio diretto in cartella: il file è stato scaricato e dovrai scegliere la cartella manualmente ogni volta.',
+      options?.extras
     );
   }
 
@@ -510,7 +517,8 @@ export async function saveQuickFloppyBackup(
       if (pick.securityBlocked) {
         return fallbackDownloadFullBackup(
           state,
-          'Il browser blocca la selezione diretta di cartelle in questo riquadro: il backup è stato scaricato con il download standard.'
+          'Il browser blocca la selezione diretta di cartelle in questo riquadro: il backup è stato scaricato con il download standard.',
+          options?.extras
         );
       }
       return pick;
@@ -547,7 +555,8 @@ export async function saveQuickFloppyBackup(
   return writeFullBackupToDirectoryHandle(
     saved.handle,
     saved.folderName,
-    state
+    state,
+    options?.extras
   );
 }
 
@@ -556,7 +565,8 @@ export async function saveQuickFloppyBackup(
  * (or prompts the user to select one if none is configured yet).
  */
 export async function saveFullBackupToDedicatedFolder(
-  state: GradebookStoreState
+  state: GradebookStoreState,
+  extras?: FullBackupArchiveExtras
 ): Promise<LocalBackupResult> {
   if (!isDirectoryPickerSupported()) {
     return {
@@ -565,7 +575,7 @@ export async function saveFullBackupToDedicatedFolder(
         'La selezione di una cartella locale dedicata non è supportata su questo browser. Utilizza il download locale.',
     };
   }
-  return saveQuickFloppyBackup(state);
+  return saveQuickFloppyBackup(state, { extras });
 }
 
 /**
@@ -574,11 +584,11 @@ export async function saveFullBackupToDedicatedFolder(
  */
 export async function saveFullBackupLocally(
   state: GradebookStoreState,
-  options?: { preferDownload?: boolean }
+  options?: { preferDownload?: boolean; extras?: FullBackupArchiveExtras }
 ): Promise<LocalBackupResult> {
   const now = new Date();
   const fileName = buildTimestampedBackupFileName(now);
-  const payload = createFullBackupArchive(state, now);
+  const payload = createFullBackupArchive(state, now, options?.extras);
   const jsonText = JSON.stringify(payload, null, 2);
   const sizeBytes = new Blob([jsonText]).size;
 

@@ -34,9 +34,8 @@ export interface StudentIdentityDraft {
 }
 
 export type PlateMatchConfidence =
-  | 'exact_id'
   | 'number_and_title'
-  | 'title_only';
+  | 'number_different_title';
 
 export interface MatchedPlateTransferItem {
   sourcePlate: Plate;
@@ -280,11 +279,16 @@ export function insertStudentRespectingOrder(
 }
 
 /**
- * Builds a strict, unambiguous mapping from source plates to target plates.
- * NEVER associates a grade to a plate with a different title purely because
- * the plate number happens to match.
+ * Builds an unambiguous mapping from source plates to target plates based on
+ * the progressive plate number (`plate.number`), regardless of differing titles.
+ *
+ * Example: source Tavola 1 ("Proiezioni ortogonali") maps to target Tavola 1
+ * ("Assonometria"), preserving all grades, delivery states, and history.
+ * If the destination class has fewer plates (missing progressive numbers),
+ * excess source plates remain unmatched and are preserved safely in history
+ * without ever being dropped or assigned to wrong plates.
  */
-function buildStrictPlateMap(
+function buildProgressivePlateMap(
   sourcePlates: Plate[],
   targetPlates: Plate[]
 ): {
@@ -301,100 +305,27 @@ function buildStrictPlateMap(
   const unmatchedReasons = new Map<string, string>();
   const claimedTargetIds = new Set<string>();
 
-  const targetById = new Map(orderedTarget.map((p) => [p.id, p]));
-  const sourceTitleCounts = new Map<string, number>();
-  const targetByTitle = new Map<string, Plate[]>();
-
   for (const sp of orderedSource) {
-    const key = normalizeTextKey(sp.title);
-    if (key) {
-      sourceTitleCounts.set(key, (sourceTitleCounts.get(key) ?? 0) + 1);
-    }
-  }
-  for (const tp of orderedTarget) {
-    const key = normalizeTextKey(tp.title);
-    if (key) {
-      const list = targetByTitle.get(key) ?? [];
-      list.push(tp);
-      targetByTitle.set(key, list);
-    }
-  }
-
-  // Pass 1: Exact ID match (only if title matches or both titles are empty)
-  for (const sp of orderedSource) {
-    const tp = targetById.get(sp.id);
-    if (!tp || claimedTargetIds.has(tp.id)) continue;
-    const spTitle = normalizeTextKey(sp.title);
-    const tpTitle = normalizeTextKey(tp.title);
-    if (spTitle === tpTitle) {
-      map.set(sp.id, { targetPlate: tp, matchType: 'exact_id' });
-      claimedTargetIds.add(tp.id);
-    }
-  }
-
-  // Pass 2: Exact plate number AND exact normalized title match (unique)
-  for (const sp of orderedSource) {
-    if (map.has(sp.id)) continue;
-    const spTitle = normalizeTextKey(sp.title);
-    const candidates = orderedTarget.filter(
-      (tp) =>
-        !claimedTargetIds.has(tp.id) &&
-        tp.number === sp.number &&
-        normalizeTextKey(tp.title) === spTitle
-    );
-    if (candidates.length === 1) {
-      map.set(sp.id, {
-        targetPlate: candidates[0],
-        matchType: 'number_and_title',
-      });
-      claimedTargetIds.add(candidates[0].id);
-    }
-  }
-
-  // Pass 3: Unique non-empty normalized title match across classes (even if number differs)
-  for (const sp of orderedSource) {
-    if (map.has(sp.id)) continue;
-    const spTitle = normalizeTextKey(sp.title);
-    if (!spTitle) {
-      unmatchedReasons.set(
-        sp.id,
-        `Tavola ${sp.number} senza titolo univoco non abbinabile in modo sicuro nella classe di destinazione.`
-      );
-      continue;
-    }
-
-    const srcCount = sourceTitleCounts.get(spTitle) ?? 0;
-    const targetCandidates = (targetByTitle.get(spTitle) ?? []).filter(
-      (tp) => !claimedTargetIds.has(tp.id)
+    const targetByNumber = orderedTarget.find(
+      (tp) => !claimedTargetIds.has(tp.id) && tp.number === sp.number
     );
 
-    if (srcCount === 1 && targetCandidates.length === 1) {
+    if (targetByNumber) {
+      const sameTitle =
+        normalizeTextKey(sp.title) === normalizeTextKey(targetByNumber.title);
       map.set(sp.id, {
-        targetPlate: targetCandidates[0],
-        matchType: 'title_only',
+        targetPlate: targetByNumber,
+        matchType: sameTitle ? 'number_and_title' : 'number_different_title',
       });
-      claimedTargetIds.add(targetCandidates[0].id);
-      continue;
-    }
-
-    if (targetCandidates.length > 1 || (srcCount > 1 && targetCandidates.length >= 1)) {
-      unmatchedReasons.set(
-        sp.id,
-        `Titolo "${sp.title}" ambiguo/duplicato tra più tavole: non abbinato automaticamente per evitare errori.`
-      );
-      continue;
-    }
-
-    const sameNumberTarget = orderedTarget.find((tp) => tp.number === sp.number);
-    if (sameNumberTarget) {
-      unmatchedReasons.set(
-        sp.id,
-        `Nella classe di destinazione la Tavola ${sameNumberTarget.number} ha un titolo diverso ("${sameNumberTarget.title}"): voto non trasferito per evitare associazioni errate.`
-      );
+      claimedTargetIds.add(targetByNumber.id);
     } else {
+      const targetCountLabel =
+        orderedTarget.length === 1
+          ? '1 tavola'
+          : `${orderedTarget.length} tavole`;
       unmatchedReasons.set(
         sp.id,
-        `Tavola "${sp.title}" (T${sp.number}) assente nella classe di destinazione.`
+        `La classe di destinazione contiene ${targetCountLabel} e non dispone della Tavola ${sp.number}: valutazione eccedente preservata integralmente nello storico senza associarla a tavole sbagliate.`
       );
     }
   }
@@ -510,7 +441,7 @@ export function analyzeStudentTransfer(
     (s) => buildStudentDedupeKey(s.lastName, s.firstName) === dedupeKey
   );
 
-  const { map: plateMap, unmatchedReasons } = buildStrictPlateMap(
+  const { map: plateMap, unmatchedReasons } = buildProgressivePlateMap(
     sourceClass.plates,
     targetClass.plates
   );

@@ -14,13 +14,14 @@ import {
   formatPlateInterval,
   formatShortMonthDateIt,
   ROUNDING_MODE_LABELS,
-  STATUS_META,
 } from '../utils/calculations';
 import { getGradeColorStyle } from '../utils/gradeColors';
+import { getPlateStatusStyles } from '../utils/statusColors';
 import {
   flushUiSessionNow,
   loadUiSession,
   updateUiSession,
+  type CellColorMode,
 } from '../utils/uiSessionState';
 
 interface FolderDrawerProps {
@@ -28,6 +29,7 @@ interface FolderDrawerProps {
   classData: ClassData;
   studentId: string;
   folder: FolderDelivery;
+  cellColorMode?: CellColorMode;
   onClose: () => void;
   onUpdateRecord: (patch: {
     actualDeliveryDate?: string;
@@ -51,6 +53,7 @@ export function FolderDrawer({
   classData,
   studentId,
   folder,
+  cellColorMode = 'soft',
   onClose,
   onUpdateRecord,
   onUpdatePlateCell,
@@ -589,9 +592,11 @@ export function FolderDrawer({
                         {item.status && (
                           <span
                             className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
-                              item.status === 'SI' && item.wasNo
-                                ? 'border-lime-400 bg-lime-200/80 text-lime-950'
-                                : STATUS_META[item.status].badgeClass
+                              getPlateStatusStyles(
+                                item.status,
+                                Boolean(item.wasNo),
+                                cellColorMode
+                              ).badgeClass
                             }`}
                           >
                             {item.status === 'SI' && item.wasNo ? 'SI*' : item.status}

@@ -156,6 +156,58 @@ export function sortPlates(plates: Plate[]): Plate[] {
   });
 }
 
+export interface ShiftPlateTitleResult {
+  plates: Plate[];
+  movedTitle: string;
+  displacedTitle: string;
+  fromNumber: number;
+  toNumber: number;
+}
+
+/**
+ * Moves EXCLUSIVELY a plate's title one slot left or right, renumbering
+ * positions progressively (1..N) while keeping every plate ID, column slot,
+ * student evaluation, delivery state, and folder association strictly fixed.
+ */
+export function shiftPlateTitle(
+  plates: Plate[],
+  plateId: string,
+  direction: 'left' | 'right'
+): ShiftPlateTitleResult | null {
+  const sorted = sortPlates(plates);
+  const idx = sorted.findIndex((p) => p.id === plateId);
+  if (idx === -1) return null;
+
+  const swapIdx = direction === 'left' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= sorted.length) return null;
+
+  const movedTitle = sorted[idx].title;
+  const displacedTitle = sorted[swapIdx].title;
+
+  const nextPlates: Plate[] = sorted.map((plate, i) => {
+    let nextTitle = plate.title;
+    if (i === swapIdx) {
+      nextTitle = movedTitle;
+    } else if (i === idx) {
+      nextTitle = displacedTitle;
+    }
+    return {
+      ...plate,
+      order: i,
+      number: i + 1,
+      title: nextTitle,
+    };
+  });
+
+  return {
+    plates: nextPlates,
+    movedTitle,
+    displacedTitle,
+    fromNumber: idx + 1,
+    toNumber: swapIdx + 1,
+  };
+}
+
 export const EMPTY_EVALUATION: PlateEvaluation = {
   status: null,
   grade: null,
